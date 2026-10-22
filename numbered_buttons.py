@@ -1363,8 +1363,10 @@ def check_points(enumeration, hwnd, covered, still_current, log=print):
             confirmed += c == "OK"
             if br.number_goes_away(c):
                 found.append(i)
-                if len(examples) < 3:
-                    examples.append(precise.last)
+                # diagnóstico de los números escondidos: número, tipo del botón y lo que hay en su punto
+                # (solo tipo y clase, nunca nombres ni texto de la página)
+                if len(examples) < 30:
+                    examples.append(f"n{i + 1} tipo={t.ctype} -> {precise.last}")
     except Exception as exc:
         end = f"error: {exc}"
     if precise is not None and precise.island:
