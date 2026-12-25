@@ -89,7 +89,8 @@ class ByName(unittest.TestCase):
     def test_a_name_that_only_looks_alike_is_never_clicked(self):
         for said, names in (("ok", ["Abrir Facebook"]), ("sí", ["Siguiente"]), ("sim", ["Simplificar vista"]), ("não", ["Senão salvar"]),
                             ("excluir", ["Excluir permanentemente"]), ("excluir", ["Não excluir"]), ("guardar", ["No guardar"]),
-                            ("guardar", ["Cerrar sin guardar"]), ("save", ["Don't save"]), ("mensaje", ["Eliminar mensaje"])):
+                            ("guardar", ["Cerrar sin guardar"]), ("save", ["Don't save"]), ("mensaje", ["Eliminar mensaje"]),
+                            ("fechar", ["Fechar guia"]), ("cerrar", ["Cerrar pestaña"]), ("cancelar", ["Cancelar suscripción"])):
             with self.subTest(said=said, names=names):
                 self.window(*names)
                 self.assertEqual(cn.click_by_name(said), ("none", None))

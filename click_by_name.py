@@ -24,7 +24,8 @@ import numbered_buttons as nb
 MIN_PARTIAL_LETTERS = 4
 _NEGATIONS = {"nao", "not", "sin", "sem", "nunca", "don"}      # y "no" al principio: en portugués "no" también es "en el"
 _IRREVERSIBLE = {"eliminar", "borrar", "excluir", "apagar", "deletar", "delete", "remove", "remover", "quitar", "vaciar", "esvaziar",
-                 "desinstalar", "uninstall", "formatear", "formatar", "enviar", "send", "publicar", "pagar", "comprar", "buy", "pay"}
+                 "desinstalar", "uninstall", "formatear", "formatar", "enviar", "send", "publicar", "pagar", "comprar", "buy", "pay",
+                 "cerrar", "fechar", "close", "salir", "sair", "exit", "descartar", "discard", "cancelar", "cancel"}
 
 
 def name_kind(real, wanted):
