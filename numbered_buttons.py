@@ -390,6 +390,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                 pass
             parent_role = _cached_text(node.el, _P_ARIA)
 
+        menu = menu_of_options(walker, child, cache, parent_type, parent_rect, loose_rects)
         while child and not limit_reached():
             visited += 1
             try:
@@ -428,7 +429,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                 rect_valid = rect.width > 1 and rect.height > 1
                 loose_here = node.loose
                 if rect_valid and loose_rects:
-                    loose_here = br.loose_window_of(parent_type, parent_rect, rect, node.loose, loose_rects)
+                    loose_here = br.loose_window_of(parent_type, parent_rect, rect, node.loose, loose_rects, menu)
                 area_here = area if loose_here < 0 else loose_rects[loose_here]
                 layer_here = node.layer
                 if rect_valid and _is_layer(child, ctype, node.in_doc):
@@ -480,7 +481,9 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                                or emoji_only or row_piece or fills_row)
                     numbered_here, serial_here = False, -1
                     if (rect_valid and not exclude and (br.is_interactive(ctype, focusable) or chat_no_role)
-                            and child.CachedIsEnabled and not child.CachedIsOffscreen
+                            and child.CachedIsEnabled
+                            and (not child.CachedIsOffscreen
+                                 or br.is_open_option(ctype, parent_type, rect, loose_here, node.loose, loose_rects))
                             and area_here.contains_point(cx, cy) and not behind_taskbar(cx, cy)):
                         point = (cx, cy)
                         if not br.is_duplicate(taken_points, taken_names, point, name):
@@ -553,6 +556,20 @@ def _next(walker, child, cache):
         return nxt if nxt else None
     except Exception:
         return None
+
+
+def menu_of_options(walker, first, cache, parent_type, parent_rect, loose_rects):
+    """Ver buttons_rules.menu_window. Solo hace falta si hay más de una ventana suelta."""
+    if parent_type != br.MENUITEM or len(loose_rects) < 2:
+        return -1
+    options, option = [], first
+    while option and len(options) < 60:
+        try:
+            options.append(_cached_rect(option))
+        except Exception:
+            pass
+        option = _next(walker, option, cache)
+    return br.menu_window(parent_rect, options, loose_rects)
 
 
 def collect_targets(hwnd, show_close_tab=False, quick=False):

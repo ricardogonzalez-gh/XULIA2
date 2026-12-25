@@ -148,6 +148,17 @@ class ByName(unittest.TestCase):
             self.assertEqual(cn.click_by_name("negrita"), ("clicked", "Negrita"))
         self.assertEqual((self.acted, self.clicks), ([], [(520, 70)]))
 
+    def test_the_options_of_an_old_dotnet_menu(self):
+        options = [Element(name, br.MENUITEM, (424, top, 589, top + 22)) for name, top in (("Abrir", 220), ("Guardar", 242), ("Salir", 264))]
+        for option in options[1:]:
+            option.CachedIsOffscreen = True        # así lo dicen esos programas, con el menú abierto
+        self.root = Element("ventana", br.WINDOW, (0, 0, 1900, 1000), [Element("Archivo", br.MENUITEM, (424, 199, 485, 219), options)])
+        self.menus = {600: Element("", br.WINDOW, (424, 218, 590, 310))}
+        self.on_top = 600
+        with mock.patch.object(nb, "window_rect", lambda hwnd: br.Rect(424, 218, 166, 92) if hwnd == 600 else br.Rect(0, 0, 1900, 1000)):
+            self.assertEqual(cn.click_by_name("salir"), ("clicked", "Salir"))
+        self.assertEqual((self.acted, self.clicks), ([], [(506, 275)]))
+
     def test_an_option_under_a_notice_is_not_clicked_with_the_mouse(self):
         self.root = Element("ventana", br.WINDOW, (0, 0, 1900, 1000))
         self.menus = {601: Element("", br.WINDOW, (0, 0, 900, 900)),

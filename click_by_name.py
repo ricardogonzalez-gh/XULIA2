@@ -93,12 +93,13 @@ def search(hwnd, area, wanted):
             child = walker.GetFirstChildElementBuildCache(node.el, cache)
         except Exception:
             continue
+        menu = nb.menu_of_options(walker, child, cache, parent_type, parent_rect, areas[1:])
         while child and in_time():
             visited += 1
             try:
                 ctype, rect = child.CachedControlType, nb._cached_rect(child)
                 rect_valid = rect.width > 1 and rect.height > 1
-                loose = br.loose_window_of(parent_type, parent_rect, rect, node.loose, areas[1:]) if rect_valid else node.loose
+                loose = br.loose_window_of(parent_type, parent_rect, rect, node.loose, areas[1:], menu) if rect_valid else node.loose
                 area_here = areas[loose + 1]
                 # como en la 1.5 no se poda ningún tipo (la barra de menús guarda "Archivo", "Editar"...)
                 if not rect_valid or rect.intersects(area_here) or br.frame_of_loose_window(ctype, loose):
@@ -108,7 +109,8 @@ def search(hwnd, area, wanted):
                     interactive = kind is not None and br.is_interactive(ctype, bool(child.CachedIsKeyboardFocusable))
                     frame = not node.in_doc and center[1] < area.y + nb.BAND_TOP_PX and br.is_caption_name(name)
                     if ((kind == "exact" or (kind and interactive)) and not frame and child.CachedIsEnabled
-                            and not child.CachedIsOffscreen and area_here.contains_point(*center)
+                            and (not child.CachedIsOffscreen or br.is_open_option(ctype, parent_type, rect, loose, node.loose, areas[1:]))
+                            and area_here.contains_point(*center)
                             and not br.is_duplicate(points, names, center, name)):
                         points.append(center)
                         names.append(name)
