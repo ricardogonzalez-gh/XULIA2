@@ -148,6 +148,14 @@ class ByName(unittest.TestCase):
             self.assertEqual(cn.click_by_name("negrita"), ("clicked", "Negrita"))
         self.assertEqual((self.acted, self.clicks), ([], [(520, 70)]))
 
+    def test_an_option_under_a_notice_is_not_clicked_with_the_mouse(self):
+        self.root = Element("ventana", br.WINDOW, (0, 0, 1900, 1000))
+        self.menus = {601: Element("", br.WINDOW, (0, 0, 900, 900)),
+                      600: Element("", br.WINDOW, (0, 0, 900, 900), [Element("Guardar", br.MENUITEM, (20, 40, 200, 60))])}
+        self.on_top = 601           # el aviso, sin botones
+        self.assertEqual(cn.click_by_name("guardar"), ("clicked", "Guardar"))
+        self.assertEqual((self.acted, self.clicks), (["Guardar"], []))
+
     def test_a_button_of_a_hidden_dialog_does_not_count(self):
         self.window("Aceptar", "Otro", web=True)
         self.covered = {"Aceptar"}
