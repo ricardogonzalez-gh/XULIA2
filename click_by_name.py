@@ -83,7 +83,10 @@ def search(hwnd, area, wanted):
 
     while queue and in_time():
         node = queue.popleft()
-        area_here = areas[node.loose + 1]
+        try:
+            parent_type, parent_rect = node.el.CachedControlType, nb._cached_rect(node.el)
+        except Exception:
+            parent_type, parent_rect = 0, br.Rect()
         try:
             child = walker.GetFirstChildElementBuildCache(node.el, cache)
         except Exception:
@@ -93,8 +96,10 @@ def search(hwnd, area, wanted):
             try:
                 ctype, rect = child.CachedControlType, nb._cached_rect(child)
                 rect_valid = rect.width > 1 and rect.height > 1
+                loose = br.loose_window_of(parent_type, parent_rect, rect, node.loose, areas[1:]) if rect_valid else node.loose
+                area_here = areas[loose + 1]
                 # como en la 1.5 no se poda ningún tipo (la barra de menús guarda "Archivo", "Editar"...)
-                if not rect_valid or rect.intersects(area_here):
+                if not rect_valid or rect.intersects(area_here) or br.frame_of_loose_window(ctype, loose):
                     name = child.CachedName or ""
                     center = (rect.x + rect.width // 2, rect.y + rect.height // 2)
                     kind = name_kind(name, wanted) if rect_valid and ctype not in br.CONTAINER_TYPES else None
@@ -105,9 +110,9 @@ def search(hwnd, area, wanted):
                             and not br.is_duplicate(points, names, center, name)):
                         points.append(center)
                         names.append(name)
-                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind, ctype, node.loose))
+                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind, ctype, loose))
                     below = nb._Node(child, in_doc=node.in_doc or ctype == br.DOCUMENT)
-                    below.loose = node.loose
+                    below.loose = loose
                     queue.append(below)
             except Exception:
                 pass   # el elemento desapareció a mitad de camino

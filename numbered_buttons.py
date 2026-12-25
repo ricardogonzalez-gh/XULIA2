@@ -178,6 +178,17 @@ def within_reach(point, main, in_menu):
     return root is not None and (root in loose_windows(main) if in_menu else root == main)
 
 
+def strip_at(point, main):
+    """¿Está en `point` la franja con la dirección del enlace? Ver buttons_rules.is_passing_strip."""
+    try:
+        hit = user32.WindowFromPoint(wintypes.POINT(int(point[0]), int(point[1])))
+        root = user32.GetAncestor(hit, 2) if hit else None
+        return bool(root) and br.is_passing_strip(root != main, user32.GetWindowThreadProcessId(root, None) == user32.GetWindowThreadProcessId(main, None),
+                                                  user32.GetWindowLongW(root, -20))
+    except Exception:
+        return False
+
+
 def behind_taskbar(x, y):
     """El centro está debajo de la barra de tareas (pregunta barata de Windows, sin UIA). Se mira la
     RAÍZ de la ventana en el punto, no el área útil: en pantalla completa la barra no está."""
@@ -315,7 +326,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
     overlay_rects, overlay_parent, overlay_doc = out.overlay_rects, out.overlay_parent, out.overlay_doc
     overlay_elements, parent_of_serial = out.overlay_elements, out.parent_of_serial
     content, chrome = [], []              # Target de la página y del marco, en orden de hallazgo
-    with_numbered_item = set()
+    with_numbered_item, wrappers = set(), set()
     taken_points, taken_names = [], []
     next_serial = documents = visited = 0
 
@@ -368,14 +379,16 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
         except Exception:
             parent_rect = Rect()
         parent_type, parent_role, parent_focusable = 0, "", False
-        if node.via_render:   # el padre, para la conversación sin papel
+        try:
+            parent_type = node.el.CachedControlType
+        except Exception:
+            pass
+        if node.via_render:   # para la conversación sin papel
             try:
-                parent_type = node.el.CachedControlType
                 parent_focusable = bool(node.el.CachedIsKeyboardFocusable)
             except Exception:
                 pass
             parent_role = _cached_text(node.el, _P_ARIA)
-        area_here = area if node.loose < 0 else loose_rects[node.loose]
 
         while child and not limit_reached():
             visited += 1
@@ -413,6 +426,10 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
 
                 rect = _cached_rect(child)
                 rect_valid = rect.width > 1 and rect.height > 1
+                loose_here = node.loose
+                if rect_valid and loose_rects:
+                    loose_here = br.loose_window_of(parent_type, parent_rect, rect, node.loose, loose_rects)
+                area_here = area if loose_here < 0 else loose_rects[loose_here]
                 layer_here = node.layer
                 if rect_valid and _is_layer(child, ctype, node.in_doc):
                     layer_here = len(layer_rects)
@@ -431,7 +448,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     overlay_elements.append(child)
 
                 # poda: subárbol totalmente fuera de la ventana; rect vacío = contenedor, sigue bajando
-                if not rect_valid or rect.intersects(area_here):
+                if not rect_valid or rect.intersects(area_here) or br.frame_of_loose_window(ctype, loose_here):
                     cx, cy = rect.x + rect.width // 2, rect.y + rect.height // 2
                     in_top_band = cy < area.y + BAND_TOP_PX
                     focusable = bool(child.CachedIsKeyboardFocusable)
@@ -474,11 +491,15 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                             parent_of_serial.append(node.numbered_serial)
                             if node.numbered_serial >= 0:
                                 with_numbered_item.add(node.numbered_serial)
+                                if not node.in_doc and br.is_wrapper(node.numbered_type, node.numbered_rect, rect):
+                                    wrappers.add(node.numbered_serial)
                             url = _cached_text(child, _P_VALUE) if ctype == br.HYPERLINK else ""
+                            tiny = (not node.in_row and parent_type == br.DATAITEM
+                                    and rect.width <= br.TINY_PX and rect.height <= br.TINY_PX)
                             region = content if node.in_doc else chrome
                             if len(region) < br.MAX_COLLECT:
                                 region.append(Target(child, point, rect, ctype, node.in_doc, layer_here, overlay_here, doc_here,
-                                                     serial_here, url, node.loose, br.number_priority(ctype, node.in_row)))
+                                                     serial_here, url, loose_here, br.number_priority(ctype, node.in_row, tiny)))
 
                     nxt = _Node(child, node.in_tab or ctype == br.TABITEM, node.in_doc or ctype == br.DOCUMENT,
                                 layer_here, node.in_numbered or numbered_here, node.via_render)
@@ -487,7 +508,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     nxt.numbered_center = (rect.x + rect.width // 2, rect.y + rect.height // 2) if numbered_here else node.numbered_center
                     nxt.numbered_rect = rect if numbered_here else node.numbered_rect
                     nxt.overlay, nxt.document = overlay_here, doc_here
-                    nxt.loose, nxt.window, nxt.window_class = node.loose, window_here, class_here
+                    nxt.loose, nxt.window, nxt.window_class = loose_here, window_here, class_here
                     nxt.in_row = node.in_row
                     if numbered_here:
                         nxt.in_row = ctype in br.ROW_TYPES and (focusable or _cached_bool(child, _P_INVOKABLE))
@@ -501,7 +522,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
     # se queda fuera (regla B)
     found = content + chrome
     under = br.under_loose_window([x.point for x in found], [x.loose for x in found], loose_rects)
-    out.targets = _within_limit([x for x, hidden in zip(found, under) if not hidden
+    out.targets = _within_limit([x for x, hidden in zip(found, under) if not hidden and x.serial not in wrappers
                                  and not br.frame_with_numbered_items(x.ctype, x.serial in with_numbered_item)])
     out.loose_rects = [loose_rects[k] for k in sorted({x.loose for x in found if x.loose >= 0})]
     out.points = [target.point for target in out.targets]
@@ -614,6 +635,7 @@ def spoken_number(text):
 
 # --- clic -----------------------------------------------------------------------------------
 
+STRIP_WAIT = 1.2              # s: lo que se espera a que se aparte la franja de la dirección (strip_at)
 CLICK_PATTERN_TIMEOUT = 1.5   # s: un proveedor colgado no puede congelar el reconocimiento de voz
 _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP = 0x02, 0x04
 _PATTERN_INVOKE, _PATTERN_TOGGLE, _PATTERN_SELECTION_ITEM, _PATTERN_EXPAND_COLLAPSE = 10000, 10015, 10010, 10005
@@ -654,6 +676,9 @@ def physical_click(point):
     point = (int(point[0]), int(point[1]))
     _send_mouse(point, 0)
     time.sleep(0.06)
+    limit = time.time() + STRIP_WAIT
+    while time.time() < limit and strip_at(point, user32.GetForegroundWindow()):
+        time.sleep(0.03)
     _send_mouse(point, _MOUSEEVENTF_LEFTDOWN)
     time.sleep(0.04)
     _send_mouse(point, _MOUSEEVENTF_LEFTUP)
@@ -808,12 +833,26 @@ def monitor_rect(hwnd):
     return Rect(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
 
 
+def _beside(element, label, placed):
+    """La etiqueta, corrida a un lado si choca y hay sitio a la misma altura DENTRO de su elemento: al bajar, la de
+    un campo ancho acababa encima de una celda de la hoja de cálculo."""
+    if not any(other.intersects(label) for other in placed):
+        return label
+    step = label.width + 2
+    for shift in (side * k * step for k in range(1, element.width // step + 1) for side in (1, -1)):
+        moved = Rect(label.x + shift, label.y, label.width, label.height)
+        if moved.x >= element.x and moved.right <= element.right and not any(other.intersects(moved) for other in placed):
+            return moved
+    return label
+
+
 def layout_labels(targets, hidden, sizes):
     """Posición de cada etiqueta (x, y, ancho, alto) en coordenadas de pantalla, sin solaparse.
 
     Se ancla en la esquina superior izquierda del ELEMENTO (marca sin ambigüedad cuál es cuál); en
     elementos anchos (pestañas de 256 px) la esquina queda pegada al vecino de la izquierda y confunde:
-    ahí se ancla en el CENTRO. Si choca con otra etiqueta ya puesta, baja; si no cabe, va a la derecha.
+    ahí se ancla en el CENTRO. Si choca con otra etiqueta ya puesta, va al lado dentro de su propio elemento;
+    si no cabe, baja; y si tampoco, va a la derecha.
     `sizes[i]` = (ancho, alto) de la etiqueta i. Los números ocultos (cubiertos) se saltan.
     """
     placed, result = [], {}
@@ -826,7 +865,7 @@ def layout_labels(targets, hidden, sizes):
             x, y = rect.x + rect.width // 2 - w // 2, rect.y + 2
         else:
             x, y = rect.x - 2, rect.y - 2
-        candidate = Rect(x, y, w, h)
+        candidate = _beside(rect, Rect(x, y, w, h), placed)
         for _ in range(6):
             if any(o.intersects(candidate) for o in placed):
                 candidate = Rect(candidate.x, candidate.y + h + 2, w, h)
@@ -913,6 +952,7 @@ AUTO_HIDE_SECONDS = 45   # red de seguridad: la pantalla nunca se queda con núm
 RENEW_WAIT = 0.4          # s entre el clic y la lectura siguiente
 OLD_PAGE_CAP = 3.0        # s: lo que se espera, sin números, a que se vaya la página anterior
 FOLLOW_PAUSE = 0.6        # s entre lecturas de fondo
+FOLLOW_SETTLE = 4.0       # s sin cambios para darla por quieta: lo que un sitio trae a los 2,5 s se quedaba sin número
 FOLLOW_CAP = 10.0         # s de lecturas de fondo con la página ya en la pantalla
 FOLLOW_LOADING_CAP = 30.0 # s esperando a que el sitio responda
 FOLLOW_REDRAWS = 4        # un reloj o un carrusel no puede redibujar sin parar
@@ -1055,7 +1095,7 @@ class NumberedButtons:
     def _complete(self, hwnd, shown, generation, after_click):
         waiting = after_click and self.page_loading
         seen, resting, total = (hwnd, window_title(hwnd)), False, 0
-        started = page_since = time.time()
+        started = page_since = changed = time.time()
         same = failed = redraws = 0
         while total < FOLLOW_REDRAWS_TOTAL:
             time.sleep(FOLLOW_PAUSE)
@@ -1067,11 +1107,11 @@ class NumberedButtons:
                 if now == seen:
                     continue
                 resting = False
-                started = page_since = time.time()
+                started = page_since = changed = time.time()
                 same = failed = redraws = 0
             seen = now   # antes de leer: lo que cambie durante la lectura la reabre
             if after_click and not total and self._old_page_showing():
-                page_since = time.time()
+                page_since = changed = time.time()
                 if page_since - started <= FOLLOW_LOADING_CAP:
                     continue
                 end = "la página no llegó"
@@ -1086,7 +1126,10 @@ class NumberedButtons:
                     end = "sin lectura completa"
                 elif front == hwnd and br.same_points(shown.points, result.points):
                     same += 1
-                    if same < 2:
+                    if same == 2 and waiting and self.on_page_loaded:   # el aviso no espera a que se dé por quieta
+                        waiting = self.page_loading = False
+                        self.on_page_loaded(True)
+                    if same < 2 or time.time() - changed < FOLLOW_SETTLE:
                         continue
                     end = "la pantalla está quieta"
                 elif redraws >= FOLLOW_REDRAWS:
@@ -1103,7 +1146,7 @@ class NumberedButtons:
                     if drawn is None:
                         return
                     hwnd, shown, generation = front, result, drawn
-                    redraws, total = redraws + 1, total + 1
+                    redraws, total, changed = redraws + 1, total + 1, time.time()
                     continue
             resting = True
             self.log(f"Botones: seguimiento, {redraws} redibujados, {end}")
@@ -1616,6 +1659,8 @@ def check_points(enumeration, hwnd, covered, still_current, log=print):
             # y en su punto está la copia nueva. No está cubierto; medido en la 1.5: 30 de 99 números perdidos.
             if c == "COVERED" and not still_exists(t.element):
                 c = "REMADE"
+            if c == "COVERED" and strip_at(t.point, hwnd):
+                c = "STRIP"   # la dirección del enlace, en una esquina: se aparta sola y el clic la espera
             checked += 1
             confirmed += c == "OK"
             if br.number_goes_away(c):

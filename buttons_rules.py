@@ -27,7 +27,7 @@ import unicodedata
 BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK, IMAGE, LISTITEM = 50000, 50002, 50003, 50004, 50005, 50006, 50007
 MENUBAR, MENU, RADIOBUTTON, SCROLLBAR, TABITEM, TOOLBAR = 50010, 50009, 50013, 50014, 50019, 50021
 TEXT, TREEITEM, GROUP, DATAITEM, SPLITBUTTON, TITLEBAR = 50020, 50024, 50026, 50029, 50031, 50037
-MENUITEM = 50011
+MENUITEM, CUSTOM = 50011, 50025
 TAB, LIST, TREE, DATAGRID, DOCUMENT, WINDOW, PANE, HEADER = 50018, 50008, 50023, 50028, 50030, 50032, 50033, 50036
 
 INTERACTIVE_TYPES = {BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK, LISTITEM, MENUITEM, RADIOBUTTON,
@@ -42,6 +42,7 @@ CAPTION_NAMES = {"minimizar", "maximizar", "restaurar", "fechar",     # pt
                  "cerrar"}                                            # es
 DUPLICATE_DISTANCE = 6   # px: points closer than this with the same name are the same element
 MAX_ELEMENTS = 99        # largest number that can be said
+TINY_PX = 32             # a day of the small calendar in a web agenda measures 24
 MAX_COLLECT = 400        # candidates gathered before choosing who gets those numbers (who_gets_number)
 
 
@@ -136,11 +137,14 @@ def cell_inside_row(control_type, type_numbered_above, read_only):
     return control_type == EDIT and read_only
 
 
-def number_priority(control_type, inside_row):
-    """0 = filas y lo que está fuera de ellas, 1 = casillas de una fila, 2 = sus demás accesorios.
+def number_priority(control_type, inside_row, tiny_in_cell=False):
+    """0 = filas y lo que está fuera de ellas, 1 = casillas de una fila, 2 = sus demás accesorios, 3 = botón
+    diminuto en una celda: los 42 días del calendario pequeño de una agenda repiten los del grande.
 
     En un correo web cada fila gasta cuatro números (la fila, la casilla, la estrella, la etiqueta) y las
     carpetas se quedaban sin ninguno. Si hay sitio para todos no cambia nada."""
+    if tiny_in_cell:
+        return 3
     if not inside_row or control_type in ROW_TYPES:
         return 0
     return 1 if control_type == CHECKBOX else 2
@@ -160,6 +164,29 @@ def under_loose_window(centers, loose_of, loose_rects):
     return [any(k in with_buttons and loose_rects[k].contains_point(*center)
                 for k in range(len(loose_rects) if mine < 0 else mine))
             for center, mine in zip(centers, loose_of)]
+
+
+def loose_window_of(parent_type, parent_rect, rect, parent_loose, loose_rects):
+    """En qué ventana suelta está un elemento. En LibreOffice la ventana del menú viene vacía: sus opciones llegan
+    por la principal, como hijas de lo que abrió el menú. La que se dibuja FUERA de quien la abrió y DENTRO de una
+    ventana suelta es de esa ventana. Por el centro: la primera opción roza 1 o 2 px a quien la abrió."""
+    center = rect.center()
+    if (parent_type not in (MENUITEM, COMBOBOX, SPLITBUTTON, BUTTON) or parent_rect.is_empty
+            or parent_rect.contains_point(*center)):
+        return parent_loose
+    return next((k for k, loose in enumerate(loose_rects) if loose.contains_point(*center)), parent_loose)
+
+
+def frame_of_loose_window(control_type, loose):
+    """En una ventana suelta se baja por el marco aunque diga estar fuera de ella: en el Explorador de archivos el
+    del menú "Ordenar" da el lugar de la barra de herramientas. El sitio lo comprueba cada opción."""
+    return loose >= 0 and control_type in (PANE, WINDOW)
+
+
+def is_passing_strip(other_window, same_thread, extended_style):
+    """La franja con la dirección del enlace que Chrome y Edge muestran en una esquina: tapa el punto, pero se
+    aparta sola del puntero (medido en la 1.5: con 300 ms el clic cae en ella; con 700 ya acierta)."""
+    return other_window and same_thread and bool(extended_style & 0x20)   # WS_EX_TRANSPARENT
 
 
 # En Excel cada celda acepta el foco: cientos de ellas gastarían los números y el tiempo de la búsqueda antes
@@ -215,6 +242,15 @@ def button_fills_row(control_type, type_numbered_above, button_rect, row_rect):
 def frame_with_numbered_items(control_type, has_numbered_item):
     """Barra de herramientas o menú que ya tiene elementos numerados dentro: pierde su propio número (regla B)."""
     return control_type in (TOOLBAR, MENU) and has_numbered_item
+
+
+def is_wrapper(outer_type, outer, inner):
+    """El control "custom" que envuelve a un campo del mismo tamaño (LibreOffice) no lleva número: serían dos para
+    lo mismo. Una fila "custom" con un botón pequeño dentro sí lo lleva."""
+    if outer_type != CUSTOM or outer.is_empty:
+        return False
+    common = outer.intersection(inner)
+    return common.width * common.height * 10 >= outer.width * outer.height * 8
 
 
 def image_inside_numbered(control_type, inside_numbered):

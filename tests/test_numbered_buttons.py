@@ -50,6 +50,15 @@ class LayoutLabels(unittest.TestCase):
             for b in rects[i + 1:]:
                 self.assertFalse(a.intersects(b))
 
+    def test_a_label_that_collides_stays_inside_its_own_element_if_it_fits(self):
+        field, inner = Rect(4, 92, 164, 24), Rect(10, 92, 150, 24)
+        spots = nb.layout_labels([_Target(field), _Target(inner)], [False, False], [(30, 20), (30, 20)])
+        (x, y, w, _), first = spots[1], spots[0]
+        self.assertEqual(y, first[1], "no baja")
+        self.assertTrue(inner.x <= x and x + w <= inner.right and (x >= first[0] + 30 or x + w <= first[0]))
+        icons = nb.layout_labels([_Target(Rect(70, 92, 30, 24))] * 2, [False, False], [(30, 20), (30, 20)])
+        self.assertGreater(icons[1][1], icons[0][1], "no cabe al lado: baja")
+
     def test_hidden_numbers_are_not_drawn_but_keep_their_number(self):
         targets = [_Target(Rect(10, 10, 10, 10)), _Target(Rect(100, 10, 10, 10))]
         spots = nb.layout_labels(targets, [True, False], [(20, 16), (20, 16)])
@@ -221,7 +230,7 @@ class SlowPages(unittest.TestCase):
 
 class RemadeLists(unittest.TestCase):
     """"Actualizar" en un correo web rehace las filas en el mismo sitio: lo nuevo no está "encima" de lo viejo."""
-    def check(self, exists):
+    def check(self, exists, strip=False):
         class Row:
             @property
             def CurrentControlType(self):
@@ -234,12 +243,15 @@ class RemadeLists(unittest.TestCase):
         answers = iter(["OK", "OK", "COVERED"])
         precise = mock.Mock(island=False, last="", classify=lambda *a: next(answers))
         with mock.patch.object(nb, "load_uia", lambda: (None, None)), mock.patch.object(nb, "PrecisePoint", lambda *a: precise), \
-                mock.patch.object(nb, "user32", mock.Mock(WindowFromPoint=lambda p: 0)):
+                mock.patch.object(nb, "user32", mock.Mock(WindowFromPoint=lambda p: 0)), mock.patch.object(nb, "strip_at", lambda point, main: strip):
             nb.check_points(result, 1, covered, lambda: True, log=lambda *a: None)
         return covered
 
     def test_a_remade_row_keeps_its_number(self):
         self.assertEqual(self.check(exists=False), [False, False, False, True])
+
+    def test_the_strip_with_the_address_of_a_link_does_not_take_numbers(self):
+        self.assertEqual(self.check(exists=True, strip=True), [False, False, False, True])
 
     def test_a_covered_row_loses_it(self):
         self.assertEqual(self.check(exists=True), [False, False, True, True])
@@ -270,6 +282,22 @@ class OldChecks(unittest.TestCase):
             self.assertTrue(finished.wait(2))
             time.sleep(0.05)
         buttons.overlay.redraw.assert_not_called()
+
+
+class PassingStrip(unittest.TestCase):
+    def test_the_click_waits_until_the_strip_moves_away(self):
+        sent, strip = [], iter([True, True, False])
+        with mock.patch.object(nb, "_send_mouse", lambda point, flag: sent.append(flag)), mock.patch.object(nb, "user32", mock.Mock()), \
+                mock.patch.object(nb, "strip_at", lambda point, main: next(strip) or sent.append("libre")):
+            nb.physical_click((10, 10))
+        self.assertEqual(sent, [0, "libre", nb._MOUSEEVENTF_LEFTDOWN, nb._MOUSEEVENTF_LEFTUP])
+
+    def test_a_strip_that_never_leaves_does_not_block_the_voice(self):
+        started = time.time()
+        with mock.patch.object(nb, "_send_mouse", lambda point, flag: None), mock.patch.object(nb, "user32", mock.Mock()), \
+                mock.patch.object(nb, "strip_at", lambda point, main: True), mock.patch.object(nb, "STRIP_WAIT", 0.1):
+            nb.physical_click((10, 10))
+        self.assertLess(time.time() - started, 0.6)
 
 
 class Reach(unittest.TestCase):
@@ -335,6 +363,25 @@ class Enumerating(unittest.TestCase):
         menu = _Node(self.B.MENU, "", (900, 700, 1200, 1000), [_Node(50011, "Abrir", (900, 900, 1200, 930))], window=self.MENU)
         self.assertEqual(self.names(_Node(self.B.WINDOW), {self.MENU: menu}), ["Abrir"])
 
+    def test_a_menu_whose_window_comes_empty(self):
+        B = self.B
+        submenu = _Node(B.MENUITEM, "Negrita", (440, 60, 600, 80))
+        options = [_Node(B.MENUITEM, "Texto", (200, 47, 430, 67), [submenu]), _Node(B.MENUITEM, "Celdas", (200, 69, 430, 89))]
+        bar = _Node(B.MENUBAR, "", (0, 23, 1000, 43), [_Node(B.MENUITEM, "Formato", (197, 23, 260, 43), options)])
+        tools = _Node(B.TOOLBAR, "", (0, 46, 1000, 86), [_Node(B.BUTTON, "Tapado", (260, 50, 290, 85)), _Node(B.BUTTON, "Libre", (700, 50, 730, 85))])
+        loose = {601: _Node(B.WINDOW, "", (431, 45, 700, 200)), self.MENU: _Node(B.WINDOW, "", (197, 45, 431, 600))}
+        self.assertEqual(sorted(self.names(_Node(B.WINDOW, children=[bar, tools]), loose)), ["Celdas", "Formato", "Libre", "Negrita", "Texto"])
+
+    def test_a_menu_whose_frame_gives_the_wrong_place(self):
+        B = self.B
+        frame = _Node(B.PANE, "", (0, -6, 990, 90), [_Node(B.MENUITEM, "Nombre", (360, 140, 600, 170))])
+        self.assertEqual(self.names(_Node(B.WINDOW), {self.MENU: _Node(B.WINDOW, "", (353, 131, 620, 400), [frame])}), ["Nombre"])
+
+    def test_the_wrapper_of_a_field_leaves_the_number_to_the_field(self):
+        B = self.B
+        wrapper = _Node(B.CUSTOM, "Nombre de celda", (4, 127, 148, 151), [_Node(B.EDIT, "Celda", (4, 127, 148, 151))], focusable=True)
+        self.assertEqual(self.names(_Node(B.WINDOW, children=[wrapper])), ["Celda"])
+
     def test_with_more_than_99_the_rows_keep_their_number(self):
         B = self.B
         rows = [_Node(B.DATAITEM, f"correo {i}", (300, 10 * i, 900, 10 * i + 9), focusable=True, children=[
@@ -396,7 +443,7 @@ class Completing(unittest.TestCase):
         user32 = mock.Mock(GetForegroundWindow=lambda: self.front)
         for name, value in (("collect_targets", collect_targets), ("user32", user32), ("class_name", lambda hwnd: ""), ("monitor_rect", lambda hwnd: None),
                             ("window_title", lambda hwnd: self.title), ("_in_time", lambda work, seconds, default=None: work()), ("RENEW_WAIT", 0.02), ("OLD_PAGE_CAP", 0.3), ("FOLLOW_PAUSE", 0.03),
-                            ("FOLLOW_CAP", 1.0), ("FOLLOW_LOADING_CAP", 0.6)):
+                            ("FOLLOW_SETTLE", 0), ("FOLLOW_CAP", 1.0), ("FOLLOW_LOADING_CAP", 0.6)):
             patcher = mock.patch.object(nb, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -429,6 +476,19 @@ class Completing(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.reads == 3))
         time.sleep(0.15)
         self.assertEqual((self.reads, len(self.drawn)), (3, 1))
+
+    def test_what_arrives_after_two_equal_readings_gets_numbers_too(self):
+        self.screen = self.row(4)
+        with mock.patch.object(nb, "FOLLOW_SETTLE", 0.5):
+            self.buttons.show()
+            self.assertTrue(self.wait(lambda: self.reads >= 4))
+            self.screen = self.row(9)
+            self.assertTrue(self.wait(lambda: len(self.drawn) == 2))
+            self.assertEqual(self.drawn[1], self.row(9))
+            time.sleep(0.8)
+            before = self.reads
+            time.sleep(0.15)
+            self.assertEqual(self.reads, before, "ya está quieta: no se lee más")
 
     def test_another_window_or_title_wakes_it_up(self):
         self.screen = self.row(5)
