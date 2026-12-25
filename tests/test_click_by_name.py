@@ -138,6 +138,16 @@ class ByName(unittest.TestCase):
             self.assertEqual(cn.click_by_name("copiar"), ("clicked", "Copiar"))
         self.assertEqual((self.acted, self.clicks), ([], [(1950, 1115)]))
 
+    def test_the_options_of_a_menu_whose_window_comes_empty(self):
+        option = Element("Texto", br.MENUITEM, (200, 47, 430, 67), [Element("Negrita", br.MENUITEM, (440, 60, 600, 80))])
+        self.root = Element("ventana", br.WINDOW, (0, 0, 1900, 1000), [Element("Formato", br.MENUITEM, (197, 23, 260, 43), [option])])
+        places = {601: br.Rect(431, 45, 270, 155), 600: br.Rect(197, 45, 234, 555)}
+        self.menus = {handle: Element("", br.WINDOW, (0, 0, 10, 10)) for handle in places}
+        with mock.patch.object(nb, "window_rect", lambda hwnd: places.get(hwnd, br.Rect(0, 0, 1900, 1000))):
+            self.on_top = 601
+            self.assertEqual(cn.click_by_name("negrita"), ("clicked", "Negrita"))
+        self.assertEqual((self.acted, self.clicks), ([], [(520, 70)]))
+
     def test_a_button_of_a_hidden_dialog_does_not_count(self):
         self.window("Aceptar", "Otro", web=True)
         self.covered = {"Aceptar"}

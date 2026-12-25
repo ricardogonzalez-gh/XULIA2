@@ -326,6 +326,35 @@ class SmallSignals(unittest.TestCase):
         self.assertEqual(br.who_gets_number([0, 1, 2, 0, 0], 4), [True, True, False, True, True])
         self.assertEqual(br.who_gets_number([2, 1, 0], 99), [True, True, True], "con sitio, todos")
 
+    def test_the_days_of_a_small_calendar_go_last(self):
+        self.assertEqual(br.number_priority(br.BUTTON, False, tiny_in_cell=True), 3)
+        self.assertEqual(br.who_gets_number([3, 2, 0], 2), [False, True, True])
+
+    def test_the_options_of_an_empty_menu_window_belong_to_it(self):
+        # medido en la 1.5 con el menú Formato de LibreOffice Calc abierto
+        menu, opener, option = Rect(197, 45, 236, 624), Rect(197, 23, 63, 20), Rect(199, 47, 234, 22)
+        self.assertEqual(br.loose_window_of(br.MENUITEM, opener, option, -1, [menu]), 0)
+        self.assertEqual(br.loose_window_of(br.TOOLBAR, Rect(0, 46, 1920, 39), Rect(260, 50, 33, 35), -1, [menu]), -1, "botón de la barra, debajo")
+        self.assertEqual(br.loose_window_of(br.MENUBAR, Rect(0, 23, 1920, 23), opener, -1, [menu]), -1, "quien abrió el menú")
+        submenu = Rect(431, 69, 200, 150)
+        self.assertEqual(br.loose_window_of(br.MENUITEM, Rect(199, 69, 234, 22), Rect(431, 71, 170, 22), 1, [submenu, menu]), 0)
+
+    def test_the_frame_of_a_menu_window_does_not_stop_the_search(self):
+        self.assertTrue(br.frame_of_loose_window(br.PANE, 0))
+        self.assertFalse(br.frame_of_loose_window(br.PANE, -1))
+        self.assertFalse(br.frame_of_loose_window(br.LISTITEM, 0))
+
+    def test_the_strip_with_the_address_of_a_link(self):
+        self.assertTrue(br.is_passing_strip(True, True, 0x82000A0), "el estilo medido en Chrome")
+        for other, thread, style in ((True, True, 0x80), (True, False, 0x20), (False, True, 0x20)):
+            self.assertFalse(br.is_passing_strip(other, thread, style))
+
+    def test_the_wrapper_of_a_field_gets_no_number(self):
+        field = Rect(4, 127, 144, 24)
+        self.assertTrue(br.is_wrapper(br.CUSTOM, field, field))
+        self.assertFalse(br.is_wrapper(br.CUSTOM, Rect(0, 0, 600, 40), Rect(550, 5, 30, 30)), "fila con un botón pequeño")
+        self.assertFalse(br.is_wrapper(br.COMBOBOX, field, Rect(4, 127, 124, 24)), "lista y su campo: dos acciones")
+
     def test_office_cells_and_page_text_are_not_buttons(self):
         for control_type in (br.DATAGRID, br.DATAITEM, 50034, 50035, 50036):
             self.assertTrue(br.is_sheet_piece(control_type, "EXCEL7"))
