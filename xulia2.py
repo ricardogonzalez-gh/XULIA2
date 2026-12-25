@@ -474,7 +474,8 @@ class VoiceControlAssistant:
         self._tk_queue = Queue()
         # Modo botones numerados: la ventana de números vive en el hilo de Tk (por _tk_queue).
         self.numbered_buttons = NumberedButtons(self._tk_queue, lambda: self._tk_root,
-                                                on_auto_hide=self._on_buttons_auto_hide, log=print)
+                                                on_auto_hide=self._on_buttons_auto_hide, log=print,
+                                                on_page_loaded=self._on_buttons_page_loaded)
         self.grid.configure_tk(self._tk_queue, lambda: self._tk_root)
         self.grid.on_auto_close = lambda: self.notify("Rejilla cerrada por inactividad", toast=False)
         self._tk_thread = None
@@ -2959,6 +2960,11 @@ class VoiceControlAssistant:
         self.button_mode = False
         self.notify("Los números se ocultaron por inactividad")
 
+    def _on_buttons_page_loaded(self, came):
+        """La página que aún cargaba al renumerar llegó (los números ya están puestos) o no llegó."""
+        if not came:
+            self.notify("La página no cargó: di «botones» para numerar otra vez")
+
     def _handle_buttons_mode(self, text, stripped):
         """Procesa una frase con el modo botones activo.
 
@@ -2993,30 +2999,28 @@ class VoiceControlAssistant:
             self._panel_last = (time.time(), stripped, 'refused')
             self.notify("Di un número o «cancelar»", toast=False)
             return True
-        if self.numbered_buttons.click(number):
-            self._buttons_renumber()
+        # _heard_at es cuando acabó la captura, que incluye el silencio final
+        said_at = self._heard_at - self.recognizer.pause_threshold
+        if self.numbered_buttons.click(number, said_at):
+            self._buttons_renumber(self.numbered_buttons.renew_after_click)
         elif self.numbered_buttons.window_changed:
             self.notify(self.numbered_buttons.reason)
-            self._buttons_renumber()
+            self._buttons_renumber(self.numbered_buttons.show)
         else:
             self._panel_last = (time.time(), stripped, 'refused')
             self.notify(self.numbered_buttons.reason or f"No pude hacer clic en {number}")
         return True
 
-    def _buttons_renumber(self):
-        """Tras un clic la pantalla cambió: se vuelve a numerar y se sigue esperando el siguiente.
-
-        Una aplicación web puede tardar en reconstruir su árbol de accesibilidad (WhatsApp, Chrome):
-        por eso hasta 3 intentos (0,4 s, luego 0,6 s) antes de rendirse.
-        """
-        count = 0
-        for attempt in range(1, 4):
-            time.sleep(0.4 if attempt == 1 else 0.6)
-            count = self.numbered_buttons.show()
-            print(f"Botones: renumerado tras el clic, intento {attempt}, n={count}"
-                  + ("" if count else f", motivo={self.numbered_buttons.reason}"))
-            if count:
-                return
+    def _buttons_renumber(self, number_again):
+        """La pantalla cambió: se vuelve a numerar y se sigue esperando el siguiente número. Lo que llegue más
+        tarde (una página o un chat que se completa) lo añade NumberedButtons solo."""
+        count = number_again()
+        print(f"Botones: renumerado, n={count}" + ("" if count else f", motivo={self.numbered_buttons.reason}"))
+        if count:
+            self.button_mode = True   # por si el apagado automático llegó a la vez que el número
+            if self.numbered_buttons.page_loading:
+                self.notify("La página todavía está cargando: los números vienen enseguida", toast=False)
+            return
         # la ventana cambió y ya no hay nada clicable: no dejar al usuario preso en el modo
         self._buttons_exit()
         self.notify("Sin botones en esta pantalla: volví al modo comando")

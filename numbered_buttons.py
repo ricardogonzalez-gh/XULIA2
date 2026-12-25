@@ -34,6 +34,7 @@ CHROME_RESERVE = int(os.environ.get("XULIA2_CHROME_RESERVE", "15"))
 # propiedades UIA que se piden en la caché (una sola llamada entre procesos por elemento)
 _P_RECT, _P_PID, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED = 30001, 30002, 30003, 30005, 30009, 30010
 _P_OFFSCREEN, _P_ARIA, _P_VALUE, _P_READONLY, _P_INVOKABLE, _P_ISDIALOG = 30022, 30101, 30045, 30046, 30031, 30174
+_P_FULL_DESCRIPTION = 30159
 LAYER_ROLES = {"dialog", "alertdialog", "menu"}
 
 user32 = ctypes.windll.user32
@@ -123,14 +124,19 @@ def behind_taskbar(x, y):
 
 # --- UI Automation -----------------------------------------------------------------------------
 
-def load_uia():
-    """(módulo UIAutomationClient, IUIAutomation) para el hilo actual; COM multihilo."""
+def start_com():
+    """COM multihilo en el hilo actual: hace falta para tocar cualquier elemento, también en hilos cortos."""
     import comtypes
-    import comtypes.client
     try:
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
     except OSError:
         pass   # el hilo ya tenía COM iniciado
+
+
+def load_uia():
+    """(módulo UIAutomationClient, IUIAutomation) para el hilo actual."""
+    import comtypes.client
+    start_com()
     comtypes.client.GetModule("UIAutomationCore.dll")
     from comtypes.gen import UIAutomationClient as uc
     return uc, comtypes.client.CreateObject(uc.CUIAutomation8, interface=uc.IUIAutomation)
@@ -213,15 +219,19 @@ class Enumeration:
         self.overlay_rects, self.overlay_parent, self.overlay_doc, self.overlay_elements = [], [], [], []
         self.parent_of_serial = []
         self.hosted = False        # la app aloja su contenido en una ventana de render propia
+        self.points = []           # lo que vio la búsqueda: así se comparan dos lecturas
+        self.cut = False           # la búsqueda paró por tiempo o por tamaño: no lo vio todo
+        self.reload_button = None  # el del navegador; dice si la página todavía está cargando
         self.visited = 0
         self.elapsed = 0.0
         self.note = ""
 
 
-def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None):
+def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=False):
     """Recorre la ventana `hwnd` (y sus ventanas de render) y devuelve una Enumeration. Corre en un
     hilo de fondo; ver collect_targets para llamarla con tope de tiempo. `on_found` recibe una copia en cuanto
-    termina la búsqueda, antes de las comprobaciones de fantasmas (que en una página lenta pueden no caber)."""
+    termina la búsqueda, antes de las comprobaciones de fantasmas (que en una página lenta pueden no caber). Con `quick` no se hacen:
+    basta para saber si la pantalla cambió."""
     uc, uia = load_uia()
     cache = _make_cache(uia)
     walker = uia.RawViewWalker
@@ -287,11 +297,23 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None):
                         repeated_content = child.CachedProcessId in render_pids
                     except Exception:
                         pass
+                system_menu = False
+                if ctype == br.MENUBAR:
+                    try:
+                        system_menu = br.is_system_menu(child.CurrentAutomationId)
+                    except Exception:
+                        system_menu = True
                 # se poda (ni se numera ni se baja): barra de título, menú de sistema, barra de
                 # desplazamiento (tienen comando propio) y el contenido de render que llegó por arriba
-                if repeated_content or ctype in (br.TITLEBAR, br.MENUBAR, br.SCROLLBAR):
+                if repeated_content or system_menu or ctype in (br.TITLEBAR, br.SCROLLBAR):
                     child = _next(walker, child, cache)
                     continue
+                if is_chromium and out.reload_button is None and not node.in_doc and ctype == br.BUTTON:
+                    try:
+                        if child.CurrentClassName == "ReloadButton":
+                            out.reload_button = child
+                    except Exception:
+                        pass
 
                 rect = _cached_rect(child)
                 rect_valid = rect.width > 1 and rect.height > 1
@@ -383,7 +405,11 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None):
         room -= min(len(chrome_ok), CHROME_RESERVE)
     out.targets = content_ok[:room]
     out.targets += chrome_ok[:br.MAX_ELEMENTS - len(out.targets)]
+    out.points = [target.point for target in out.targets]
     out.visited, out.elapsed = visited, time.time() - started
+    out.cut = out.elapsed >= BFS_BUDGET or visited >= MAX_NODES
+    if quick:
+        return out
     if on_found:
         on_found(copy.copy(out))
     find_ghosts(out, hwnd, started)   # capas, superposiciones y enlaces repetidos, antes de dibujar
@@ -399,7 +425,7 @@ def _next(walker, child, cache):
         return None
 
 
-def collect_targets(hwnd, show_close_tab=False):
+def collect_targets(hwnd, show_close_tab=False, quick=False):
     """Enumera la ventana `hwnd` con tope de tiempo. Devuelve (Enumeration o None, motivo)."""
     import threading
     if not hwnd:
@@ -411,7 +437,7 @@ def collect_targets(hwnd, show_close_tab=False):
 
     def work():
         try:
-            box["result"] = enumerate_targets(hwnd, area, show_close_tab, lambda found: box.update(found=found))
+            box["result"] = enumerate_targets(hwnd, area, show_close_tab, lambda found: box.update(found=found), quick)
         except Exception as exc:
             box["error"] = f"{type(exc).__name__}: {exc}"
 
@@ -564,42 +590,65 @@ def _act_by_pattern(element, acting):
     return False   # sin patrón: quien llama cae al clic físico
 
 
+def _in_time(work, seconds, default=None):
+    """Lo que devuelva `work()`, o `default` si falla o tarda más: otro programa colgado no puede parar la voz."""
+    import threading
+    box = {}
+
+    def run():
+        try:
+            start_com()
+            box["result"] = work()
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return box.get("result", default)
+
+
 def act_by_pattern(element):
     """_act_by_pattern con tiempo máximo. True si actuó O PUDO ACTUAR: un botón que abre un diálogo no vuelve
     hasta que se cierra, y uno que cierra su ventana puede dar error después de cerrarla. Un clic físico de
     refuerzo caería entonces en el diálogo nuevo o en la ventana de debajo."""
     import threading
-    acted = threading.Event()
+    turn = threading.Lock()   # quien lo toma primero actúa: el patrón o, si no llegó a tiempo, el clic físico
 
-    def work():
-        try:
-            _act_by_pattern(element, acted.set)
-        except Exception:
-            pass
+    def acting():
+        if not turn.acquire(blocking=False):
+            raise TimeoutError("tarde: ya se hizo el clic físico")
 
-    worker = threading.Thread(target=work, daemon=True)
-    worker.start()
-    worker.join(CLICK_PATTERN_TIMEOUT)
-    return acted.is_set()
+    _in_time(lambda: _act_by_pattern(element, acting), CLICK_PATTERN_TIMEOUT)
+    return not turn.acquire(blocking=False)
+
+
+def _rect_now(element):
+    r = element.CurrentBoundingRectangle
+    if element.CurrentIsOffscreen or r.right <= r.left or r.bottom <= r.top:
+        return None
+    return Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
 
 
 def current_rect(element, timeout=0.3):
     """Rectángulo ACTUAL del elemento, o None si ya no está o no contesta a tiempo."""
-    import threading
-    box = {}
+    return _in_time(lambda: _rect_now(element), timeout)
 
-    def work():
-        try:
-            r = element.CurrentBoundingRectangle
-            if not element.CurrentIsOffscreen and r.right > r.left and r.bottom > r.top:
-                box["rect"] = Rect.from_ltrb(r.left, r.top, r.right, r.bottom)
-        except Exception:
-            pass
 
-    worker = threading.Thread(target=work, daemon=True)
-    worker.start()
-    worker.join(timeout)
-    return box.get("rect")
+def still_in_place(target):
+    try:
+        rect = _rect_now(target.element)
+        return rect is not None and br.same_place((rect.x, rect.y), (target.rect.x, target.rect.y))
+    except Exception:
+        return False
+
+
+def with_stable_numbers(shown, vacant, result):
+    """La lectura nueva `result` con los números que ya están en la pantalla. Devuelve (enumeración, vacantes)."""
+    order = br.stable_numbers([t.point for t in shown.targets], vacant, [t.point for t in result.targets],
+                              lambda i: still_in_place(shown.targets[i]))
+    result.targets = [shown.targets[i] if j < 0 else result.targets[j] for i, j in enumerate(order)]
+    return result, [j == br.VACANT for j in order]
 
 
 # --- la ventana de números ------------------------------------------------------------------
@@ -728,22 +777,42 @@ class NumberOverlay:
 AUTO_HIDE_SECONDS = 45   # red de seguridad: la pantalla nunca se queda con números presos
 
 
+RENEW_WAIT = 0.4          # s entre el clic y la lectura siguiente
+OLD_PAGE_CAP = 3.0        # s: lo que se espera, sin números, a que se vaya la página anterior
+FOLLOW_PAUSE = 0.6        # s entre lecturas de fondo
+FOLLOW_CAP = 10.0         # s de lecturas de fondo con la página ya en la pantalla
+FOLLOW_LOADING_CAP = 30.0 # s esperando a que el sitio responda
+FOLLOW_REDRAWS = 4        # un reloj o un carrusel no puede redibujar sin parar
+
+
 class NumberedButtons:
     """Enumera, numera y hace clic. No sabe de voz: XULIA2 le pasa el número hablado.
 
     on_auto_hide() se llama si la ventana de números se apaga sola (45 s): quien escucha tiene que
     salir del modo, o el usuario seguiría diciendo números que no hacen nada.
+    on_page_loaded(came) se llama cuando llega la página que aún cargaba al renumerar, o cuando se deja de esperarla.
+
+    La numeración se completa sola: el contenido de una página o de un chat llega DESPUÉS de la lectura, en la
+    misma ventana y sin aviso. Tras dibujar, un hilo vuelve a leer y añade lo que falte; un número que ya está
+    en la pantalla no cambia de elemento (buttons_rules.stable_numbers).
     """
 
-    def __init__(self, tk_queue, root_getter, on_auto_hide=None, log=print):
+    def __init__(self, tk_queue, root_getter, on_auto_hide=None, log=print, on_page_loaded=None):
+        import threading
         self.overlay = NumberOverlay(tk_queue, root_getter)
-        self.on_auto_hide, self.log = on_auto_hide, log
+        self.on_auto_hide, self.on_page_loaded, self.log = on_auto_hide, on_page_loaded, log
         self.enumeration = None
         self.covered = []
+        self.vacant = []          # números cuyo elemento se fue: no se reutilizan
         self.reason = ""          # por qué show() devolvió 0 (va al registro)
         self.active = False
         self.window_changed = False   # el último clic no se hizo porque hay otra ventana delante
+        self.page_loading = False     # se numeró con la página anterior todavía en la pantalla
+        self.numbered_at = 0.0        # desde cuándo significan lo que significan los números a la vista
         self._hwnd = None             # la ventana numerada
+        self._title_before, self._was_loading = "", False   # al hacer clic: ver _old_page_showing
+        self._generation = 0          # sube con cada numeración y al cerrar: lo que quede de la anterior se descarta
+        self._lock = threading.RLock()
         self._timer = None
         self._generation = 0      # cada show() y cada hide() la suben: una comprobación vieja se descarta sola
 
@@ -753,10 +822,42 @@ class NumberedButtons:
 
     def show(self):
         """Numera la ventana en primer plano. Devuelve cuántos elementos numeró (0 = nada o error)."""
+        return self._number(attempts=1, after_click=False)
+
+    def renew_after_click(self):
+        """Tras un clic la pantalla cambió: quita los números viejos, espera a que se vaya la página anterior y
+        numera. Con la página a medias no se espera más: _follow añade lo que llegue."""
+        self.overlay.hide()   # un número viejo en la pantalla invita a decirlo
+        started = time.time()
+        time.sleep(RENEW_WAIT)
+        while time.time() - started < OLD_PAGE_CAP and self._old_page_showing():
+            time.sleep(0.1)
+        self.page_loading = self._old_page_showing()
+        return self._number(attempts=3, after_click=True)
+
+    def _number(self, attempts, after_click):
+        import threading
         self.reason = ""
-        self._generation += 1     # desde ya: la comprobación de la pantalla anterior no puede redibujar la suya
-        generation = self._generation
-        hwnd = user32.GetForegroundWindow()
+        with self._lock:
+            self._generation += 1
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(0.6)
+            hwnd = user32.GetForegroundWindow()
+            result, why = self._read(hwnd)
+            if result is not None:
+                break
+        if result is None:
+            self.reason = why
+            self.log(f"Botones: sin números ({why})")
+            self.hide()
+            return 0
+        generation = self._draw(hwnd, result, [False] * len(result.targets))
+        self.log(f"Botones: {len(result.targets)} numerados en {result.elapsed:.2f} s ({result.visited} nodos)")
+        threading.Thread(target=self._follow, args=(hwnd, result, generation, after_click), daemon=True).start()
+        return len(result.targets)
+
+    def _read(self, hwnd):
         result, why = collect_targets(hwnd)
         # Chromium solo construye el árbol de accesibilidad de la página cuando nota un cliente, y la
         # PRIMERA consulta suele traer solo el marco del navegador: se reintenta hasta 2 veces.
@@ -768,40 +869,123 @@ class NumberedButtons:
                 again, _why = collect_targets(hwnd)
                 if again is not None:
                     result = again
-        if result is None:
-            self.reason = why
-            self.log(f"Botones: sin números ({why})")
-            self.hide()
-            return 0
-        self.enumeration, self.covered, self.active = result, [False] * len(result.targets), True
-        self._hwnd = hwnd
-        self.overlay.show(result.targets, self.covered, monitor_rect(hwnd))
-        self._restart_timer()
-        self.log(f"Botones: {len(result.targets)} numerados en {result.elapsed:.2f} s ({result.visited} nodos)")
-        if result.note:
-            self.log("Botones: " + result.note)
-        # los números salen YA; la comprobación de fondo (~33 ms por punto) esconde después los cubiertos
-        if any(target.is_content for target in result.targets):
-            import threading
-            threading.Thread(target=self._check_in_background, args=(result, hwnd, self.covered, generation),
-                             daemon=True).start()
-        return len(result.targets)
+        return result, why
+
+    def _draw(self, hwnd, result, vacant, replacing=None):
+        """Pone `result` en la pantalla y devuelve su generación. Con `replacing`, solo si esa sigue a la vista."""
+        with self._lock:
+            if replacing is not None and not self._current(replacing):
+                return None
+            if replacing is None or hwnd != self._hwnd or not self._same_numbers(result):
+                self.numbered_at = time.time()
+            self._generation += 1
+            self.enumeration, self.vacant, self.covered, self._hwnd, self.active = result, vacant, list(vacant), hwnd, True
+            self.overlay.show(result.targets, self.covered, monitor_rect(hwnd))
+            self._restart_timer()
+            if result.note:
+                self.log("Botones: " + result.note)
+            # los números salen YA; la comprobación de fondo (~33 ms por punto) esconde después los cubiertos
+            if any(target.is_content for target in result.targets):
+                import threading
+                threading.Thread(target=self._check_in_background, daemon=True,
+                                 args=(result, hwnd, self.covered, self._generation)).start()
+            return self._generation
+
+    def _same_numbers(self, result):
+        """¿Los números que ya estaban siguen siendo los mismos elementos?"""
+        return all(old is new or br.same_place(old.point, new.point) for old, new, gone
+                   in zip(self.targets, result.targets, self.vacant) if not gone)
+
+    def _current(self, generation):
+        return self.active and generation == self._generation
+
+    # --- la página que carga y lo que llega después ---
+    def _reload_hint(self):
+        button = self.enumeration.reload_button if self.enumeration else None
+        return _in_time(lambda: button.GetCurrentPropertyValue(_P_FULL_DESCRIPTION), 0.3, "") if button else ""
+
+    def _old_page_showing(self):
+        """El navegador carga y el título es aún el de antes del clic: la página nueva ni ha empezado. Con el
+        título nuevo ya es la nueva. Si ya cargaba antes del clic (publicidad sin fin) la señal no dice nada."""
+        hwnd = user32.GetForegroundWindow()
+        return (hwnd == self._hwnd and not self._was_loading and window_title(hwnd) == self._title_before
+                and br.says_loading(self._reload_hint()))
+
+    def _follow(self, hwnd, shown, generation, after_click):
+        try:
+            waiting = after_click and self.page_loading
+            end, redraws, generation = self._complete(hwnd, shown, generation, after_click)
+            self.log(f"Botones: seguimiento, {redraws} redibujados, {end}")
+            if waiting and self.on_page_loaded and self._current(generation):
+                self.page_loading = False
+                self.on_page_loaded(end != "la página no llegó")
+        except Exception as exc:
+            self.log(f"Botones: seguimiento, error {exc}")
+
+    def _complete(self, hwnd, shown, generation, after_click):
+        """Lee hasta ver dos veces lo mismo. Devuelve (por qué paró, redibujados, última generación)."""
+        started = page_since = time.time()
+        same = failed = redraws = 0
+        while True:
+            time.sleep(FOLLOW_PAUSE)
+            if not self._current(generation):
+                return "hay otra numeración o se cerró", redraws, generation
+            if after_click and not redraws and self._old_page_showing():
+                if time.time() - started > FOLLOW_LOADING_CAP:
+                    return "la página no llegó", redraws, generation
+                page_since = time.time()
+                continue
+            if time.time() - page_since > FOLLOW_CAP:
+                return "tiempo máximo", redraws, generation
+            front = user32.GetForegroundWindow()
+            result, _why = collect_targets(front, quick=True)
+            if result is None or result.cut:   # una lectura cortada no prueba que un elemento se haya ido
+                failed += 1
+                if failed >= 3:
+                    return "sin lectura completa", redraws, generation
+                continue
+            if front == hwnd and br.same_points(shown.points, result.points):
+                same += 1
+                if same >= 2:
+                    return "la pantalla está quieta", redraws, generation
+                continue
+            same = 0
+            if redraws >= FOLLOW_REDRAWS:
+                return "la pantalla no para de cambiar", redraws, generation
+            result, _why = collect_targets(front)   # cambió: ahora sí, con las comprobaciones de fantasmas
+            if result is None or result.cut:
+                continue
+            vacant = [False] * len(result.targets)
+            if front == hwnd:
+                result, vacant = with_stable_numbers(shown, self.vacant, result)
+            drawn = self._draw(front, result, vacant, replacing=generation)
+            if drawn is None:
+                return "hay otra numeración o se cerró", redraws, generation
+            hwnd, shown, generation, redraws = front, result, drawn, redraws + 1
 
     def _check_in_background(self, result, hwnd, covered, generation):
         def current():
-            return self.active and generation == self._generation
+            return self._current(generation)
         applied = check_points(result, hwnd, covered, current, self.log)
-        if applied and current():
-            self.overlay.redraw(result.targets, covered)
+        with self._lock:
+            if applied and current():
+                self.overlay.redraw(result.targets, covered)
 
     def is_covered(self, number):
         return 1 <= number <= len(self.covered) and self.covered[number - 1]
 
-    def click(self, number):
-        """Hace clic en el elemento `number`. True solo si lo consiguió (entonces se sigue en el modo)."""
+    def click(self, number, said_at=None):
+        """Hace clic en el elemento `number`. True solo si lo consiguió (entonces se sigue en el modo).
+
+        `said_at`: cuándo se dijo. Un número dicho antes de estos números era de la pantalla anterior."""
         self.window_changed = False
         self._stop_timer()   # los números no pueden apagarse a mitad del clic y de la renumeración
-        targets = self.targets
+        with self._lock:
+            targets, stale = self.targets, said_at is not None and said_at < self.numbered_at
+        if stale:
+            self._restart_timer()
+            self.reason = f"los números cambiaron mientras decías «{number}»: míralo otra vez"
+            return False
         if not 1 <= number <= len(targets):
             self._restart_timer()
             self.reason = f"el número {number} no existe (hay {len(targets)})"
@@ -815,6 +999,7 @@ class NumberedButtons:
             self.reason = "la ventana cambió: estos son los números nuevos"
             return False
         target = targets[number - 1]
+        self._title_before, self._was_loading = window_title(self._hwnd), br.says_loading(self._reload_hint())
         # contenido web: el Invoke de UIA muchas veces no dispara el manejador de clic de la página,
         # así que va PRIMERO el clic físico. App nativa: el patrón UIA es más preciso e ignora lo que
         # tape o dónde esté el cursor, y el clic físico queda de refuerzo.
@@ -834,10 +1019,11 @@ class NumberedButtons:
             return False
 
     def hide(self):
-        self.active = False
-        self._generation += 1
-        self._stop_timer()
-        self.overlay.hide()
+        with self._lock:
+            self.active = False
+            self._generation += 1
+            self._stop_timer()
+            self.overlay.hide()
 
     def _stop_timer(self):
         if self._timer is not None:
@@ -1237,6 +1423,13 @@ def find_ghosts(enumeration, hwnd, started):
     enumeration.note = " | ".join(notes)
 
 
+def still_exists(element):
+    try:
+        return element.CurrentControlType != 0
+    except Exception:
+        return False
+
+
 def check_points(enumeration, hwnd, covered, still_current, log=print):
     """Comprobación de FONDO de los puntos del contenido web, uno a uno. Rellena `covered[i]` (el número
     se esconde) solo al final y de una vez, y solo si el resultado es plausible: una comprobación que dice
@@ -1257,6 +1450,8 @@ def check_points(enumeration, hwnd, covered, still_current, log=print):
             if time.time() - started > CHECK_CAP:
                 end = f"paró en el tope de {CHECK_CAP:.0f} s"
                 break
+            if covered[i]:
+                continue   # número vacante: no hay elemento que comprobar
             try:
                 owner = user32.WindowFromPoint(wintypes.POINT(t.point[0], t.point[1]))
                 point_is_ours = bool(owner) and window_pid(owner) == own_pid
@@ -1271,6 +1466,10 @@ def check_points(enumeration, hwnd, covered, still_current, log=print):
             # WhatsApp: el punto atraviesa menús y diálogos; un botón DENTRO de capa nunca se borra aquí
             if (precise.island or hosted) and t.layer >= 0 and c == "COVERED":
                 c = "UNSURE"
+            # el sitio rehízo la lista en el mismo lugar ("Actualizar" en Gmail): el elemento numerado ya no existe
+            # y en su punto está la copia nueva. No está cubierto; medido en la 1.5: 30 de 99 números perdidos.
+            if c == "COVERED" and not still_exists(t.element):
+                c = "REMADE"
             checked += 1
             confirmed += c == "OK"
             if br.number_goes_away(c):
