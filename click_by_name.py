@@ -45,10 +45,10 @@ def name_kind(real, wanted):
 
 
 class Candidate:
-    __slots__ = ("element", "name", "point", "rect", "is_content", "interactive", "kind", "ctype", "loose")
+    __slots__ = ("element", "name", "point", "rect", "is_content", "interactive", "kind", "ctype", "window")
 
-    def __init__(self, element, name, point, rect, is_content, interactive, kind, ctype, loose):
-        self.ctype, self.loose = ctype, loose
+    def __init__(self, element, name, point, rect, is_content, interactive, kind, ctype, window):
+        self.ctype, self.window = ctype, window   # window: su menú o lista; None = la principal
         self.element, self.name, self.point, self.rect = element, name, point, rect
         self.is_content, self.interactive, self.kind = is_content, interactive, kind
 
@@ -66,11 +66,13 @@ def search(hwnd, area, wanted):
                 queue.append(nb._Node(element, in_doc=True))
         except Exception:
             pass
+    handles = [None]
     areas = [area]                      # la ventana y, después, cada menú o lista abierto en ventana propia
     for handle in nb.loose_windows(hwnd):
         try:
             node = nb._Node(uia.ElementFromHandleBuildCache(handle, cache))
             areas.append(nb.window_rect(handle))
+            handles.append(handle)
             node.loose = len(areas) - 2
             queue.appendleft(node)      # primero: el mismo menú puede colgar también de la ventana
         except Exception:
@@ -110,7 +112,7 @@ def search(hwnd, area, wanted):
                             and not br.is_duplicate(points, names, center, name)):
                         points.append(center)
                         names.append(name)
-                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind, ctype, loose))
+                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind, ctype, handles[loose + 1]))
                     below = nb._Node(child, in_doc=node.in_doc or ctype == br.DOCUMENT)
                     below.loose = loose
                     queue.append(below)

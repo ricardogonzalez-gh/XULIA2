@@ -109,7 +109,7 @@ class Clicking(unittest.TestCase):
         self.clicks, self.foreground, self.pointed, self.program, self.reachable = [], self.WINDOW, [], "explorer", True
         for name, value in (("start_com", lambda: None), ("physical_click", self.clicks.append), ("load_uia", lambda: (mock.MagicMock(), None)),
                             ("point_at", self.pointed.append), ("program_name", lambda hwnd: self.program),
-                            ("within_reach", lambda point, hwnd, in_menu: self.reachable),
+                            ("within_reach", lambda point, window: self.reachable),
                             ("CLICK_PATTERN_TIMEOUT", 0.2), ("user32", mock.Mock(GetForegroundWindow=lambda: self.foreground))):
             patcher = mock.patch.object(nb, name, value)
             patcher.start()
@@ -302,12 +302,13 @@ class PassingStrip(unittest.TestCase):
 
 class Reach(unittest.TestCase):
     def test_the_point_has_to_belong_to_the_window_of_the_button(self):
-        main, menu, other = 500, 600, 900
-        for root, in_menu, expected in ((main, False, True), (menu, False, False), (other, False, False),
-                                        (menu, True, True), (main, True, False), (None, False, False)):
+        main, menu, notice = 500, 600, 900
+        button, option = mock.Mock(is_content=False, ctype=nb.br.BUTTON, window=None), mock.Mock(is_content=False, ctype=nb.br.MENUITEM, window=menu)
+        for root, target, expected in ((main, button, True), (menu, button, False), (notice, button, False), (None, button, False),
+                                       (menu, option, True), (main, option, False), (notice, option, False)):
             with mock.patch.object(nb, "user32", mock.Mock(WindowFromPoint=lambda p: root, GetAncestor=lambda h, flag: h)), \
-                    mock.patch.object(nb, "loose_windows", lambda hwnd: [menu]):
-                self.assertEqual(nb.within_reach((1, 1), main, in_menu), expected, (root, in_menu))
+                    mock.patch.object(nb, "program_name", lambda hwnd: "programa"), mock.patch.object(nb, "loose_windows", lambda hwnd: [notice, menu]):
+                self.assertEqual(nb.mouse_first(target, (1, 1), main), expected, (root, target.ctype))
 
 
 class _Node:
@@ -371,6 +372,8 @@ class Enumerating(unittest.TestCase):
         tools = _Node(B.TOOLBAR, "", (0, 46, 1000, 86), [_Node(B.BUTTON, "Tapado", (260, 50, 290, 85)), _Node(B.BUTTON, "Libre", (700, 50, 730, 85))])
         loose = {601: _Node(B.WINDOW, "", (431, 45, 700, 200)), self.MENU: _Node(B.WINDOW, "", (197, 45, 431, 600))}
         self.assertEqual(sorted(self.names(_Node(B.WINDOW, children=[bar, tools]), loose)), ["Celdas", "Formato", "Libre", "Negrita", "Texto"])
+        self.assertEqual({t.element.CachedName: t.window for t in self.result.targets},
+                         {"Celdas": self.MENU, "Formato": None, "Libre": None, "Negrita": 601, "Texto": self.MENU})
 
     def test_a_menu_whose_frame_gives_the_wrong_place(self):
         B = self.B

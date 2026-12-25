@@ -170,12 +170,12 @@ def loose_windows(main):
     return found
 
 
-def within_reach(point, main, in_menu):
-    """¿Un clic en `point` cae en la ventana `main` o, con `in_menu`, en un menú suyo? Si otra la tapa ahí, no: el
-    clic en un botón que quedó debajo de un menú abierto elegiría una opción del menú."""
+def within_reach(point, window):
+    """¿Un clic en `point` cae en `window`, la ventana o el menú donde está el elemento? Si otra la tapa ahí, no: en un
+    botón que quedó debajo de un menú elegiría una opción del menú, y en una opción debajo de un aviso, nada."""
     hit = user32.WindowFromPoint(wintypes.POINT(int(point[0]), int(point[1])))
     root = user32.GetAncestor(hit, 2) if hit else None
-    return root is not None and (root in loose_windows(main) if in_menu else root == main)
+    return root is not None and root == window
 
 
 def strip_at(point, main):
@@ -285,10 +285,10 @@ class _Node:
 
 class Target:
     """Un elemento numerable y lo que las fases siguientes necesitan saber de él."""
-    __slots__ = ("element", "point", "rect", "ctype", "is_content", "layer", "overlay", "doc", "serial", "url", "loose", "priority")
+    __slots__ = ("element", "point", "rect", "ctype", "is_content", "layer", "overlay", "doc", "serial", "url", "loose", "priority", "window")
 
-    def __init__(self, element, point, rect, ctype, is_content, layer, overlay, doc, serial, url, loose=-1, priority=0):
-        self.loose, self.priority = loose, priority
+    def __init__(self, element, point, rect, ctype, is_content, layer, overlay, doc, serial, url, loose=-1, priority=0, window=None):
+        self.loose, self.priority, self.window = loose, priority, window   # window: su menú o lista; None = la principal
         self.element, self.point, self.rect, self.ctype = element, point, rect, ctype
         self.is_content, self.layer, self.overlay, self.doc, self.serial, self.url = is_content, layer, overlay, doc, serial, url
 
@@ -350,7 +350,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
         queue.append(_Node(el, in_doc=True, via_render=True))
 
     # menús y listas abiertos en ventana propia: cada uno entra por aquí, y no otra vez por la ventana dueña
-    loose_rects, loose_handles = [], set()
+    loose_rects, loose_handles = [], []
     for handle in loose_windows(hwnd):
         try:
             el = uia.ElementFromHandleBuildCache(handle, cache)
@@ -359,7 +359,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
             node = _Node(el)
             node.loose, node.window = len(loose_rects), handle
             loose_rects.append(window_rect(handle))
-            loose_handles.add(handle)
+            loose_handles.append(handle)
             queue.append(node)
         except Exception:
             pass
@@ -499,7 +499,8 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                             region = content if node.in_doc else chrome
                             if len(region) < br.MAX_COLLECT:
                                 region.append(Target(child, point, rect, ctype, node.in_doc, layer_here, overlay_here, doc_here,
-                                                     serial_here, url, loose_here, br.number_priority(ctype, node.in_row, tiny)))
+                                                     serial_here, url, loose_here, br.number_priority(ctype, node.in_row, tiny),
+                                                     loose_handles[loose_here] if loose_here >= 0 else None))
 
                     nxt = _Node(child, node.in_tab or ctype == br.TABITEM, node.in_doc or ctype == br.DOCUMENT,
                                 layer_here, node.in_numbered or numbered_here, node.via_render)
@@ -775,7 +776,7 @@ def mouse_first(target, point, hwnd):
     """¿Ratón o patrón? Ver buttons_rules.mouse_first; en un programa, solo si nada tapa el punto."""
     if target.is_content:
         return True
-    return br.mouse_first(False, program_name(hwnd), target.ctype) and within_reach(point, hwnd, target.loose >= 0)
+    return br.mouse_first(False, program_name(hwnd), target.ctype) and within_reach(point, target.window or hwnd)
 
 
 def _rect_now(element):
