@@ -17,7 +17,14 @@ from PIL import Image, ImageDraw
 import pyperclip
 from pywinauto import Desktop
 try:
-    from win10toast import ToastNotifier
+    from win10toast import ToastNotifier as _Win10Toast
+
+    class ToastNotifier(_Win10Toast):
+        # win10toast 0.9 devuelve None desde on_destroy; pywin32 reciente exige un entero
+        # en el procedimiento de ventana ("WPARAM is simple, so must be an int object").
+        def on_destroy(self, hwnd, msg, wparam, lparam):
+            _Win10Toast.on_destroy(self, hwnd, msg, wparam, lparam)
+            return 0
 except Exception:
     # If pkg_resources (setuptools) is missing or win10toast cannot be imported,
     # provide a minimal fallback that prints messages to console so the
@@ -1149,6 +1156,11 @@ class VoiceControlAssistant:
         try:
             display = (text or "")[:50]
             eng = (engine or "unknown")
+            if getattr(self, 'dictation_mode', False):
+                # lo dictado es texto privado: ni en el aviso (que Windows guarda en su centro de
+                # notificaciones) ni en la consola
+                print(f"Xulia2: [{eng}] dictado, {len(text or '')} caracteres")
+                return
             cmd = self._get_recognized_command(text)
             cmd_text = cmd if cmd else "no reconocido"
             msg = f"[{eng}] {display}\ncomando: {cmd_text}"
