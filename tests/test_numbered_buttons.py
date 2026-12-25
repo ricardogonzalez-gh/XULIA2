@@ -293,6 +293,30 @@ class Completing(unittest.TestCase):
         time.sleep(0.15)
         self.assertEqual((self.reads, len(self.drawn)), (3, 1))
 
+    def test_another_window_or_title_wakes_it_up(self):
+        self.screen = self.row(5)
+        self.buttons.show()
+        self.assertTrue(self.wait(lambda: self.reads == 3))
+        time.sleep(0.1)
+        self.screen, self.title = self.row(3, y=400), "Otra página"
+        self.assertTrue(self.wait(lambda: len(self.drawn) == 2))
+        self.assertEqual(self.drawn[1], self.row(3, y=400))
+        time.sleep(0.15)
+        self.screen, self.front = self.row(2, y=700), self.PAGE + 1      # un diálogo delante
+        self.assertTrue(self.wait(lambda: len(self.drawn) == 3))
+        self.assertEqual(self.drawn[2], self.row(2, y=700))
+
+    def test_a_title_that_keeps_changing_does_not_redraw_forever(self):
+        self.screen = self.row(5)
+        with mock.patch.object(nb, "FOLLOW_PAUSE", 0.002):
+            self.buttons.show()
+            limit = time.time() + 1
+            while time.time() < limit:
+                self.title = str(time.time())
+                self.screen = self.row(5, y=100 + 10 * (self.reads % 50))
+                time.sleep(0.001)
+        self.assertLessEqual(len(self.drawn), 1 + nb.FOLLOW_REDRAWS_TOTAL)
+
     def test_an_element_that_left_is_not_clicked(self):
         self.screen = self.row(5)
         self.buttons.show()
@@ -355,6 +379,9 @@ class Completing(unittest.TestCase):
         self.buttons.renew_after_click()
         self.assertTrue(self.wait(lambda: self.loaded))
         self.assertEqual(self.loaded, [False])
+        self.screen, self.title, self.hint = self.row(6, y=500), "Mensaje", ""      # al final sí respondió
+        self.assertTrue(self.wait(lambda: len(self.loaded) == 2))
+        self.assertEqual((self.loaded, self.drawn[-1]), ([False, True], self.row(6, y=500)))
 
 
 class EveryNumber(unittest.TestCase):

@@ -783,6 +783,7 @@ FOLLOW_PAUSE = 0.6        # s entre lecturas de fondo
 FOLLOW_CAP = 10.0         # s de lecturas de fondo con la página ya en la pantalla
 FOLLOW_LOADING_CAP = 30.0 # s esperando a que el sitio responda
 FOLLOW_REDRAWS = 4        # un reloj o un carrusel no puede redibujar sin parar
+FOLLOW_REDRAWS_TOTAL = 12 # ni aplazar para siempre el apagado por tiempo
 
 
 class NumberedButtons:
@@ -794,7 +795,9 @@ class NumberedButtons:
 
     La numeración se completa sola: el contenido de una página o de un chat llega DESPUÉS de la lectura, en la
     misma ventana y sin aviso. Tras dibujar, un hilo vuelve a leer y añade lo que falte; un número que ya está
-    en la pantalla no cambia de elemento (buttons_rules.stable_numbers).
+    en la pantalla no cambia de elemento (buttons_rules.stable_numbers). Con la pantalla quieta solo mira qué
+    ventana está delante y su título, sin tocar el programa; si cambian (un diálogo que se cerró, un programa
+    que tardó en abrir), vuelve a leer.
     """
 
     def __init__(self, tk_queue, root_getter, on_auto_hide=None, log=print, on_page_loaded=None):
@@ -913,55 +916,69 @@ class NumberedButtons:
 
     def _follow(self, hwnd, shown, generation, after_click):
         try:
-            waiting = after_click and self.page_loading
-            end, redraws, generation = self._complete(hwnd, shown, generation, after_click)
-            self.log(f"Botones: seguimiento, {redraws} redibujados, {end}")
-            if waiting and self.on_page_loaded and self._current(generation):
-                self.page_loading = False
-                self.on_page_loaded(end != "la página no llegó")
+            self._complete(hwnd, shown, generation, after_click)
         except Exception as exc:
             self.log(f"Botones: seguimiento, error {exc}")
 
     def _complete(self, hwnd, shown, generation, after_click):
-        """Lee hasta ver dos veces lo mismo. Devuelve (por qué paró, redibujados, última generación)."""
+        waiting = after_click and self.page_loading
+        seen, resting, total = (hwnd, window_title(hwnd)), False, 0
         started = page_since = time.time()
         same = failed = redraws = 0
-        while True:
+        while total < FOLLOW_REDRAWS_TOTAL:
             time.sleep(FOLLOW_PAUSE)
             if not self._current(generation):
-                return "hay otra numeración o se cerró", redraws, generation
-            if after_click and not redraws and self._old_page_showing():
-                if time.time() - started > FOLLOW_LOADING_CAP:
-                    return "la página no llegó", redraws, generation
-                page_since = time.time()
-                continue
-            if time.time() - page_since > FOLLOW_CAP:
-                return "tiempo máximo", redraws, generation
+                return   # hay otra numeración o se cerró
             front = user32.GetForegroundWindow()
-            result, _why = collect_targets(front, quick=True)
-            if result is None or result.cut:   # una lectura cortada no prueba que un elemento se haya ido
-                failed += 1
-                if failed >= 3:
-                    return "sin lectura completa", redraws, generation
-                continue
-            if front == hwnd and br.same_points(shown.points, result.points):
-                same += 1
-                if same >= 2:
-                    return "la pantalla está quieta", redraws, generation
-                continue
-            same = 0
-            if redraws >= FOLLOW_REDRAWS:
-                return "la pantalla no para de cambiar", redraws, generation
-            result, _why = collect_targets(front)   # cambió: ahora sí, con las comprobaciones de fantasmas
-            if result is None or result.cut:
-                continue
-            vacant = [False] * len(result.targets)
-            if front == hwnd:
-                result, vacant = with_stable_numbers(shown, self.vacant, result)
-            drawn = self._draw(front, result, vacant, replacing=generation)
-            if drawn is None:
-                return "hay otra numeración o se cerró", redraws, generation
-            hwnd, shown, generation, redraws = front, result, drawn, redraws + 1
+            now = (front, window_title(front))
+            if resting:
+                if now == seen:
+                    continue
+                resting = False
+                started = page_since = time.time()
+                same = failed = redraws = 0
+            seen = now   # antes de leer: lo que cambie durante la lectura la reabre
+            if after_click and not total and self._old_page_showing():
+                page_since = time.time()
+                if page_since - started <= FOLLOW_LOADING_CAP:
+                    continue
+                end = "la página no llegó"
+            elif time.time() - page_since > FOLLOW_CAP:
+                end = "tiempo máximo"
+            else:
+                result, _why = collect_targets(front, quick=True)
+                if result is None or result.cut:   # una lectura cortada no prueba que un elemento se haya ido
+                    failed += 1
+                    if failed < 3:
+                        continue
+                    end = "sin lectura completa"
+                elif front == hwnd and br.same_points(shown.points, result.points):
+                    same += 1
+                    if same < 2:
+                        continue
+                    end = "la pantalla está quieta"
+                elif redraws >= FOLLOW_REDRAWS:
+                    end = "la pantalla no para de cambiar"
+                else:
+                    same = 0
+                    result, _why = collect_targets(front)   # cambió: ahora sí, con las comprobaciones de fantasmas
+                    if result is None or result.cut:
+                        continue
+                    vacant = [False] * len(result.targets)
+                    if front == hwnd:
+                        result, vacant = with_stable_numbers(shown, self.vacant, result)
+                    drawn = self._draw(front, result, vacant, replacing=generation)
+                    if drawn is None:
+                        return
+                    hwnd, shown, generation = front, result, drawn
+                    redraws, total = redraws + 1, total + 1
+                    continue
+            resting = True
+            self.log(f"Botones: seguimiento, {redraws} redibujados, {end}")
+            if waiting and self.on_page_loaded:
+                waiting = end == "la página no llegó"   # si llega después, cambia el título y se avisa otra vez
+                self.page_loading = waiting
+                self.on_page_loaded(not waiting)
 
     def _check_in_background(self, result, hwnd, covered, generation):
         def current():
