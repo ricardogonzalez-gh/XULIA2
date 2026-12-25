@@ -36,6 +36,7 @@ except Exception:
             except Exception:
                 pass
 import traceback
+import unicodedata
 from collections import OrderedDict
 import webbrowser
 import tempfile
@@ -102,6 +103,7 @@ DEFAULT_PATTERNS = {
     "dictation_on": r"\b(modo dictado)\b",
     "dictation_off": r"\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b",
     "grid_show": r"\b(mostrar rejilla|mostrar grade|abrir rejilla|abrir grade)\b",
+    "grid_fine": r"\b(?:posici[oó]n|posi[cç][aã]o)\s+([1-9])\b",
     "grid_hide": r"\b(ocultar rejilla|fechar grade|cerrar rejilla|cerrar grade)\b",
     "buttons_show": r"\b(mostrar botones|mostrar bot[oó]nes|ense[nñ]ar botones|buttons show|show buttons)\b",
     "hide_help": r"\b(ocultar ayuda|cerrar ayuda|ocultar la ayuda|cerrar la ayuda)\b",
@@ -183,104 +185,214 @@ DEFAULT_PATTERNS = {
 
 
 
+_NUMBER_WORDS = {word: value for value, words in {
+    1: "uno un una um uma", 2: "dos dois duas", 3: "tres", 4: "cuatro quatro", 5: "cinco", 6: "seis", 7: "siete sete", 8: "ocho oito",
+    9: "nueve nove", 10: "diez dez", 11: "once onze", 12: "doce doze", 13: "trece treze", 14: "catorce catorze quatorze",
+    15: "quince quinze", 16: "dieciseis dezesseis dezasseis", 17: "diecisiete dezessete dezassete", 18: "dieciocho dezoito",
+    19: "diecinueve dezenove dezanove", 20: "veinte vinte", 21: "veintiuno veintiun", 22: "veintidos", 23: "veintitres", 24: "veinticuatro",
+    25: "veinticinco", 26: "veintiseis", 27: "veintisiete", 28: "veintiocho", 29: "veintinueve", 30: "treinta trinta",
+    40: "cuarenta quarenta", 50: "cincuenta cinquenta", 60: "sesenta sessenta", 70: "setenta", 80: "ochenta oitenta", 90: "noventa",
+    100: "cien ciento cem cento", 200: "doscientos duzentos", 300: "trescientos trezentos"}.items() for word in words.split()}
+
+
+def number_from_words(phrase):
+    """Número (1-399) si la frase ENTERA es un número en cifras o en palabras, en español o portugués; si no, None.
+
+    Vosk siempre devuelve palabras ("cuarenta y cinco") y Google a veces cifras ("45")."""
+    text = "".join(c for c in unicodedata.normalize("NFD", (phrase or "").lower()) if not unicodedata.combining(c))
+    words = text.split()
+    if len(words) == 1 and words[0].isdigit():
+        return int(words[0]) or None
+    total, limit = 0, 1000   # cada palabra tiene que ser menor que la anterior: centenas, decenas, unidades
+    for i, word in enumerate(words):
+        if word in ("y", "e") and 0 < i < len(words) - 1:
+            continue
+        value = _NUMBER_WORDS.get(word)
+        if value is None or value >= limit:
+            return None
+        total += value
+        limit = 100 if value >= 100 else 10 if value >= 20 and value % 10 == 0 else 1
+    return total or None
+
+
 class GridOverlay:
-    def __init__(self, rows=15, cols=20, alpha=0.28):
+    """Rejilla numerada (20x15) con ajuste fino 3x3 dentro de la casilla elegida.
+
+    Adaptada de la rejilla de la versión 1.5. Flujo: "casilla N" mueve el cursor al centro de la casilla y
+    la resalta con una subrejilla 1-9; "posición K" afina dentro de ella y cierra la rejilla; "cancelar" la
+    cierra. Si no se dice nada, se cierra sola (FINE_SECONDS tras elegir casilla, IDLE_SECONDS sin elegir):
+    quien usa XULIA2 solo por voz no puede cerrarla con un clic.
+
+    La ventana vive en el hilo de Tk de XULIA2 (por `_tk_queue`), no pide el foco y deja pasar el ratón.
+    """
+    FINE_SECONDS = 15   # incluye decir la posición, la pausa que cierra la frase y la espera del reconocedor
+    IDLE_SECONDS = 30
+    # sin foco, fuera de Alt+Tab y con el ratón "a través" (WS_EX_LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE)
+    _NO_FOCUS_STYLE = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
+
+    def __init__(self, rows=15, cols=20, alpha=0.5):
         self.rows = rows
         self.cols = cols
         self.alpha = alpha
-        self.root = None
-        self.thread = None
         self.visible = False
+        self.selected = None          # casilla elegida (1..rows*cols) o None
+        self.on_auto_close = None     # se llama cuando la rejilla se cierra sola
+        self._queue = None
+        self._root_getter = None
+        self.window = None
+        self.canvas = None
+        self._timer = None
+        self._lock = threading.RLock()   # el temporizador cierra desde su propio hilo
 
-    def show(self):
-        if self.visible:
-            return
-        self.visible = True
-        self.thread = threading.Thread(target=self._run_overlay, daemon=True)
-        self.thread.start()
+    def configure_tk(self, tk_queue, tk_root_getter):
+        self._queue = tk_queue
+        self._root_getter = tk_root_getter
+
+    # --- API (cualquier hilo) ---
+    def show(self, legend=""):
+        with self._lock:
+            self.visible = True
+            self.selected = None
+            self._queue.put((self._show, (legend,), {}))
+            self._restart_timer(self.IDLE_SECONDS)
 
     def hide(self):
-        # Mark as not visible and attempt to close/destroy the Tk window if it exists.
-        # Use both quit() and destroy() with exception safety because hide() may be
-        # called before the overlay's Tk root has entered its mainloop.
-        self.visible = False
-        if self.root:
-            try:
-                try:
-                    self.root.quit()
-                except Exception:
-                    pass
-                try:
-                    self.root.destroy()
-                except Exception:
-                    pass
-            finally:
-                self.root = None
+        with self._lock:
+            was_visible, self.visible = self.visible, False
+            self.selected = None
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if was_visible and self._queue is not None:
+                self._queue.put((self._hide, (), {}))
 
-    def _run_overlay(self):
-        self.root = tk.Tk()
-        self.root.title("Rejilla de Xulia2")
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", self.alpha)
-        self.root.overrideredirect(True)
-        self.root.configure(background="black")
+    def select(self, cell):
+        """Resalta la casilla y dibuja su subrejilla 1-9."""
+        self.selected = cell
+        self._queue.put((self._draw_selection, (cell,), {}))
+        self._restart_timer(self.FINE_SECONDS)
 
-        screen_width = self.root.winfo_screenwidth()
-        screen_height = self.root.winfo_screenheight()
-        self.root.geometry(f"{screen_width}x{screen_height}+0+0")
-
-        canvas = tk.Canvas(self.root, width=screen_width, height=screen_height, bg="black", highlightthickness=0)
-        canvas.pack(fill="both", expand=True)
-
-        for r in range(1, self.rows):
-            y = int(screen_height * r / self.rows)
-            canvas.create_line(0, y, screen_width, y, fill="white", width=2)
-        for c in range(1, self.cols):
-            x = int(screen_width * c / self.cols)
-            canvas.create_line(x, 0, x, screen_height, fill="white", width=2)
-
-        for r in range(self.rows):
-            for c in range(self.cols):
-                cell_number = r * self.cols + c + 1
-                cell_x = int(screen_width * c / self.cols) + 6
-                cell_y = int(screen_height * r / self.rows) + 4
-                canvas.create_text(
-                    cell_x,
-                    cell_y,
-                    text=str(cell_number),
-                    fill="white",
-                    font=("Arial", 11, "bold"),
-                    anchor="nw",
-                )
-
-        text = "Rejilla 20x15 activada: di 'casilla N' o 'celda N' para mover y hacer clic"
-        canvas.create_text(screen_width // 2, 30, text=text, fill="white", font=("Arial", 16, "bold"))
-        # La ventana es self.root; sin 'self.' lanzaba NameError y la rejilla no aparecía.
-        self.root.deiconify()
-        self.root.lift()
-        self.root.update_idletasks()
-
-        # If `hide()` was called while the overlay thread was still initializing
-        # (i.e. before entering mainloop), abort showing the window.
-        if not self.visible:
-            try:
-                self.root.destroy()
-            except Exception:
-                pass
-            self.visible = False
-            return
-
-        self.root.mainloop()
-        self.visible = False
+    def _cell_box(self, cell, size):
+        """(izquierda, arriba, derecha, abajo) de la casilla en una pantalla de size=(ancho, alto)."""
+        cell = max(1, min(cell, self.rows * self.cols))
+        row, col = (cell - 1) // self.cols, (cell - 1) % self.cols
+        width, height = size
+        return (int(width * col / self.cols), int(height * row / self.rows),
+                int(width * (col + 1) / self.cols), int(height * (row + 1) / self.rows))
 
     def cell_center(self, cell_number):
-        cell_number = max(1, min(cell_number, self.rows * self.cols))
-        row = (cell_number - 1) // self.cols
-        col = (cell_number - 1) % self.cols
-        screen_width, screen_height = pyautogui.size()
-        x = int((col + 0.5) * screen_width / self.cols)
-        y = int((row + 0.5) * screen_height / self.rows)
-        return x, y
+        left, top, right, bottom = self._cell_box(cell_number, pyautogui.size())
+        return (left + right) // 2, (top + bottom) // 2
+
+    def sub_center(self, cell_number, position):
+        """Centro de la posición 1-9 (1 2 3 arriba, 4 5 6 en medio, 7 8 9 abajo) dentro de la casilla."""
+        left, top, right, bottom = self._cell_box(cell_number, pyautogui.size())
+        position = max(1, min(position, 9))
+        sub_col, sub_row = (position - 1) % 3, (position - 1) // 3
+        width, height = (right - left) / 3, (bottom - top) / 3
+        return int(left + (sub_col + 0.5) * width), int(top + (sub_row + 0.5) * height)
+
+    def _restart_timer(self, seconds):
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(seconds, lambda: self._auto_close(timer))
+        timer = self._timer
+        timer.daemon = True
+        timer.start()
+
+    def _auto_close(self, timer):
+        with self._lock:
+            if self._timer is not timer:
+                return   # venció justo cuando se volvió a usar la rejilla
+            self.hide()
+        if self.on_auto_close:
+            try:
+                self.on_auto_close()
+            except Exception:
+                pass
+
+    # --- lo que sigue corre en el hilo de Tk ---
+    def _show(self, legend):
+        root = self._root_getter() if self._root_getter else None
+        if root is None:
+            return
+        width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        if self.window is None:
+            win = tk.Toplevel(root)
+            win.withdraw()
+            win.title("Rejilla de Xulia2")
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            win.attributes("-alpha", self.alpha)
+            win.configure(background="black")
+            self.canvas = tk.Canvas(win, bg="black", highlightthickness=0)
+            self.canvas.pack(fill="both", expand=True)
+            self.window = win
+        self.window.geometry(f"{width}x{height}+0+0")
+        self.window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetAncestor(self.window.winfo_id(), 2) or self.window.winfo_id()
+        user32 = ctypes.windll.user32
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | self._NO_FOCUS_STYLE)
+        canvas = self.canvas
+        canvas.delete("all")
+        for r in range(1, self.rows):
+            y = int(height * r / self.rows)
+            canvas.create_line(0, y, width, y, fill="white", width=2)
+        for c in range(1, self.cols):
+            x = int(width * c / self.cols)
+            canvas.create_line(x, 0, x, height, fill="white", width=2)
+        # tamaños en píxeles (fuente negativa), proporcionales a la casilla: en puntos crecían con la escala de Windows
+        number_px = max(12, int(height / self.rows * 0.24))
+        for r in range(self.rows):
+            for c in range(self.cols):
+                canvas.create_text(int(width * c / self.cols) + 6, int(height * r / self.rows) + 4,
+                                   text=str(r * self.cols + c + 1), fill="white", font=("Arial", -number_px, "bold"), anchor="nw")
+        if legend:
+            self._draw_legend(legend, width, top=4 + int(number_px * 1.6), bottom=height // self.rows - 2)
+        self.window.deiconify()
+        self.window.lift()
+
+    def _draw_legend(self, legend, width, top, bottom):
+        """La leyenda, en el hueco de la primera fila que queda DEBAJO de sus números: no tapa ninguno."""
+        canvas = self.canvas
+        for size in range(max(10, int((bottom - top) * 0.62)), 8, -1):
+            box = canvas.create_text(width // 2, (top + bottom) // 2, text=legend, fill="white", font=("Arial", -size, "bold"))
+            x0, _, x1, _ = canvas.bbox(box)
+            if x1 - x0 <= width - 40:
+                break
+            canvas.delete(box)
+        else:
+            return
+        back = canvas.create_rectangle(x0 - 12, top, x1 + 12, bottom, fill="black", outline="white")
+        canvas.tag_lower(back, box)
+
+    def _draw_selection(self, cell):
+        if self.window is None or self.canvas is None or not self.visible:
+            return
+        canvas = self.canvas
+        canvas.delete("sel")
+        width, height = self.window.winfo_width(), self.window.winfo_height()
+        left, top, right, bottom = self._cell_box(cell, (width, height))
+        canvas.create_rectangle(left, top, right, bottom, outline="yellow", width=4, fill="#202000", tags="sel")
+        for i in (1, 2):   # la subrejilla 3x3: dos líneas por eje
+            x = left + (right - left) * i / 3
+            y = top + (bottom - top) * i / 3
+            canvas.create_line(x, top, x, bottom, fill="yellow", width=1, tags="sel")
+            canvas.create_line(left, y, right, y, fill="yellow", width=1, tags="sel")
+        size = max(11, int(min(right - left, bottom - top) / 3 * 0.8))
+        for position in range(1, 10):
+            sub_col, sub_row = (position - 1) % 3, (position - 1) // 3
+            cx = left + (right - left) * (sub_col + 0.5) / 3
+            cy = top + (bottom - top) * (sub_row + 0.5) / 3
+            canvas.create_text(cx, cy, text=str(position), fill="yellow", font=("Arial", -size, "bold"), tags="sel")
+
+    def _hide(self):
+        if self.window is not None:
+            self.window.withdraw()
+            if self.canvas is not None:
+                self.canvas.delete("all")
 
 
 class ButtonOverlay:
@@ -536,6 +648,8 @@ class VoiceControlAssistant:
         # Correction dialog GUI thread state
         self._tk_queue = Queue()
         self.button_overlay.configure_tk(self._tk_queue, lambda: self._tk_root)
+        self.grid.configure_tk(self._tk_queue, lambda: self._tk_root)
+        self.grid.on_auto_close = lambda: self.notify("Rejilla cerrada por inactividad", toast=False)
         self._tk_thread = None
         self._tk_root = None
         # Correction window state
@@ -791,8 +905,9 @@ class VoiceControlAssistant:
             "pause": lambda m, t, n: (self.pause_temporarily(30) or True),
             "help": lambda m, t, n: (self.show_help() or True),
             "hide_help": lambda m, t, n: (self.hide_help() or True),
-            "grid_show": lambda m, t, n: (self.grid.show() or self.notify("Rejilla mostrada") or True),
+            "grid_show": self._handle_grid_show,
             "grid_hide": lambda m, t, n: (self.grid.hide() or self.notify("Rejilla oculta") or True),
+            "grid_fine": self._handle_grid_fine,
             "buttons_show": self._handle_buttons_show,
             "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or True),
             "dictation_on": lambda m, t, n: (setattr(self, 'dictation_mode', True) or self._update_tray_icon() or self.notify("Modo dictado activado") or True),
@@ -1188,6 +1303,8 @@ class VoiceControlAssistant:
         if pending and repeat_count == 1 and key not in self._repeatable_command_keys:
             self.notify('El siguiente comando no admite repetición', toast=False)
 
+        if key in self._CLOSES_GRID and self.grid.visible:
+            self.grid.hide()   # otro modo: los números que se digan ya no son casillas
         handled = False
         for _ in range(repeat_count):
             handled = handler(match, text, normalized)
@@ -1572,6 +1689,9 @@ class VoiceControlAssistant:
                 # ignore any other commands while inactive
             except Exception:
                 pass
+            return
+        # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
+        if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
             return
         # While numbered button mode is active, a spoken number selects a
         # target and must not be interpreted as another global command.
@@ -2019,17 +2139,79 @@ class VoiceControlAssistant:
                 except Exception:
                     pass
 
+    # --- Rejilla: casilla -> posición 1-9 dentro de ella (ver GridOverlay) ---
+    _GRID_CANCEL = re.compile(r"\s*(cancelar|volver|voltar)\s*", re.I)
+    _GRID_NUMBER = re.compile(r"\s*(?:(?P<cell>casilla|celda|c[ée]lula)|(?P<fine>posici[oó]n|posi[cç][aã]o)|n[úu]mero)?\s*(?P<number>.+?)\s*", re.I)
+    _CLOSES_GRID = {"dictation_on", "modo_deletrear", "buttons_show", "deactivate", "pause"}
+
+    def _grid_legend(self):
+        if (self.language or "").lower().startswith("pt"):
+            return ("Grade: diga «célula N» (1 a 300) para mover o cursor · «posição 1-9» ajusta dentro da célula · "
+                    "«cancelar» sai")
+        return ("Rejilla: di «casilla N» (1 a 300) para mover el cursor · «posición 1-9» afina dentro de la casilla · "
+                "«cancelar» sale")
+
+    def _handle_grid_show(self, match, text, normalized):
+        self.grid.show(self._grid_legend())
+        self.notify("Rejilla mostrada")
+        return True
+
     def _click_grid_cell(self, cell_number):
+        """Mueve el cursor al centro de la casilla y, con la rejilla abierta, la resalta con su subrejilla 1-9.
+        Solo MUEVE el cursor: el clic es otro comando."""
+        total = self.grid.rows * self.grid.cols
+        if not 1 <= cell_number <= total:
+            self.notify(f"No existe la casilla {cell_number} (1 a {total})")
+            return False
         self.mouse_direction = None
         x, y = self.grid.cell_center(cell_number)
-        # Move the pointer to the center of the requested grid cell
-        # but do NOT perform a mouse click (only position the cursor).
         try:
             pyautogui.moveTo(x, y, duration=0.2)
-            self.notify(f"Cursor en celda {cell_number}")
+            if self.grid.visible:
+                self.grid.select(cell_number)
+                self.notify(f"Cursor en la casilla {cell_number}: di «posición 1-9» para afinar", toast=False)
+            else:
+                self.notify(f"Cursor en la casilla {cell_number}", toast=False)
+            return True
         except Exception as e:
-            print(f"Error al situar cursor en celda {cell_number}: {e}")
+            print(f"Error al situar cursor en casilla {cell_number}: {e}")
             traceback.print_exc()
+            return False
+
+    def _handle_grid_fine(self, match, text, normalized):
+        """"posición 7": afina dentro de la casilla elegida y cierra la rejilla."""
+        return self._move_to_grid_position(int(match.group(1)))
+
+    def _move_to_grid_position(self, position):
+        if not 1 <= position <= 9:
+            self.notify("La posición va de 1 a 9")
+            return True
+        cell = self.grid.selected
+        if not (self.grid.visible and cell):
+            self.notify("Primero di «casilla N»")
+            return True
+        x, y = self.grid.sub_center(cell, position)
+        try:
+            pyautogui.moveTo(x, y, duration=0.15)
+        finally:
+            self.grid.hide()
+        self.notify(f"Cursor en la posición {position} de la casilla {cell}", toast=False)
+        return True
+
+    def _handle_grid_mode(self, text, stripped):
+        """Con la rejilla abierta: "cancelar" la cierra; un número solo elige casilla (1-300) o, si ya hay una
+        elegida, posición (1-9). True si la frase quedó consumida; False para que siga su camino normal."""
+        if self._GRID_CANCEL.fullmatch(stripped or ""):
+            self.grid.hide()
+            self.notify("Rejilla cerrada")
+            return True
+        match = self._GRID_NUMBER.fullmatch(stripped or "")
+        number = number_from_words(match.group("number")) if match else None
+        if not number:
+            return False
+        if match.group("fine") or (self.grid.selected and number <= 9 and not match.group("cell")):
+            return self._move_to_grid_position(number)
+        return self._click_grid_cell(number)
 
     def _set_mouse_speed(self, level: int):
         try:

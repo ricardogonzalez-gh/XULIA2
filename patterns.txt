@@ -27,6 +27,7 @@ raton_pulsar_izquierdo=\brat[oó]n\s+pulsar\s+(izquierdo|bot[oó]n\s+izquierdo)\
 click_button=\b(bot[oó]n|bot[oó]es)\b
 ribbon=\b(cinta|aba(?!\s+(?:seguinte|anterior))|guía|guia|ribbon)\b
 cell_click=\bcasilla\s*(?:n[úu]mero\s*)?(\d{1,3})\b
+grid_fine=\bposici[oó]n\s+([1-9])\b
 mouse_up=\b(rat[oó]n\s+arriba|mouse\s+para\s+cima|mouse\s+cima)\b
 mouse_down=\b(rat[oó]n\s+abajo|mouse\s+para\s+baixo|mouse\s+baixo)\b
 mouse_left=\b(rat[oó]n\s+izquierda|mouse\s+para\s+a\s+esquerda|mouse\s+esquerda)\b
