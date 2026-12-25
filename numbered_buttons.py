@@ -26,15 +26,17 @@ BFS_BUDGET = 3.0          # s: presupuesto interno de la búsqueda
 MAX_NODES = 5000          # tope de nodos recorridos (apps web enormes)
 ENUM_TIMEOUT = 4.0        # s: tope duro del hilo de enumeración
 BAND_TOP_PX = 46          # franja superior donde vive el marco de la ventana
+LOOSE_MAX = 6             # ventanas sueltas (menús y submenús) que se miran
 # Con el tope de 99 y "contenido primero" (como en la 1.5), una página con mucho contenido se lleva los
 # 99 números y las pestañas y la barra de favoritos del navegador se quedan sin ninguno. Se reservan
 # hasta CHROME_RESERVE números para el marco SOLO cuando no cabe todo; con 0 se obtiene la 1.5 exacta.
+# Dentro de cada parte decide buttons_rules.number_priority.
 CHROME_RESERVE = int(os.environ.get("XULIA2_CHROME_RESERVE", "15"))
 
 # propiedades UIA que se piden en la caché (una sola llamada entre procesos por elemento)
 _P_RECT, _P_PID, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED = 30001, 30002, 30003, 30005, 30009, 30010
 _P_OFFSCREEN, _P_ARIA, _P_VALUE, _P_READONLY, _P_INVOKABLE, _P_ISDIALOG = 30022, 30101, 30045, 30046, 30031, 30174
-_P_FULL_DESCRIPTION = 30159
+_P_FULL_DESCRIPTION, _P_WINDOW = 30159, 30020
 LAYER_ROLES = {"dialog", "alertdialog", "menu"}
 
 user32 = ctypes.windll.user32
@@ -47,6 +49,10 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindow.restype = wintypes.HWND
+user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.IsWindowVisible.argtypes = user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 _ENUM_PROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 user32.EnumWindows.argtypes = [_ENUM_PROC, wintypes.LPARAM]
 user32.EnumChildWindows.argtypes = [wintypes.HWND, _ENUM_PROC, wintypes.LPARAM]
@@ -70,6 +76,23 @@ def window_pid(hwnd):
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value
+
+
+def program_name(hwnd):
+    """Nombre del ejecutable de la ventana, sin ruta ni extensión ("" si no se puede saber)."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    process = kernel32.OpenProcess(0x1000, False, window_pid(hwnd))   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return ""
+    try:
+        buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        kernel32.QueryFullProcessImageNameW(process, 0, buf, ctypes.byref(size))
+        return os.path.splitext(os.path.basename(buf.value))[0]
+    finally:
+        kernel32.CloseHandle(process)
 
 
 def window_rect(hwnd):
@@ -110,6 +133,51 @@ def render_windows(window, include_own=False):
     return found
 
 
+def loose_windows(main):
+    """Ventanas sueltas de `main` (menús, listas, galerías), de arriba abajo: las que están por encima de ella y
+    son suyas, por el hilo o por la dueña. El hilo y no el proceso: la barra de tareas es del mismo proceso que
+    el Explorador de archivos."""
+    found = []
+    pid = window_pid(main)
+    thread = user32.GetWindowThreadProcessId(main, None)
+
+    def on_top(hwnd, _):
+        if hwnd == main or len(found) >= LOOSE_MAX:
+            return False
+        if not user32.IsWindowVisible(hwnd) or window_pid(hwnd) != pid:
+            return True
+        own, owner = user32.GetWindowThreadProcessId(hwnd, None) == thread, user32.GetWindow(hwnd, 4)   # GW_OWNER
+        for _step in range(5):
+            if own or not owner:
+                break
+            own, owner = owner == main, user32.GetWindow(owner, 4)
+        if not own or user32.GetWindowLongW(hwnd, -20) & 0x20:   # WS_EX_TRANSPARENT: una sombra
+            return True
+        cloaked = ctypes.c_int(0)
+        try:
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(cloaked), 4)   # DWMWA_CLOAKED
+        except Exception:
+            pass
+        rect = window_rect(hwnd)
+        if not cloaked.value and rect.width >= 24 and rect.height >= 16:
+            found.append(hwnd)
+        return True
+
+    try:
+        user32.EnumWindows(_ENUM_PROC(on_top), 0)
+    except Exception:
+        pass
+    return found
+
+
+def within_reach(point, main, in_menu):
+    """¿Un clic en `point` cae en la ventana `main` o, con `in_menu`, en un menú suyo? Si otra la tapa ahí, no: el
+    clic en un botón que quedó debajo de un menú abierto elegiría una opción del menú."""
+    hit = user32.WindowFromPoint(wintypes.POINT(int(point[0]), int(point[1])))
+    root = user32.GetAncestor(hit, 2) if hit else None
+    return root is not None and (root in loose_windows(main) if in_menu else root == main)
+
+
 def behind_taskbar(x, y):
     """El centro está debajo de la barra de tareas (pregunta barata de Windows, sin UIA). Se mira la
     RAÍZ de la ventana en el punto, no el área útil: en pantalla completa la barra no está."""
@@ -145,7 +213,7 @@ def load_uia():
 def _make_cache(uia):
     cache = uia.CreateCacheRequest()
     for prop in (_P_RECT, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED, _P_OFFSCREEN, _P_ARIA, _P_PID,
-                 _P_READONLY, _P_VALUE, _P_INVOKABLE):
+                 _P_READONLY, _P_VALUE, _P_INVOKABLE, _P_WINDOW):
         cache.AddProperty(prop)
     try:
         cache.AddProperty(_P_ISDIALOG)   # Windows 10 1809+
@@ -190,7 +258,8 @@ def _is_layer(el, control_type, in_doc):
 class _Node:
     """Nodo de la búsqueda en anchura, con la región en la que está."""
     __slots__ = ("el", "in_tab", "in_doc", "layer", "in_numbered", "via_render", "numbered_type",
-                 "numbered_serial", "numbered_center", "numbered_rect", "overlay", "document")
+                 "numbered_serial", "numbered_center", "numbered_rect", "overlay", "document",
+                 "loose", "window", "window_class", "in_row")
 
     def __init__(self, el, in_tab=False, in_doc=False, layer=-1, in_numbered=False, via_render=False):
         self.el, self.in_tab, self.in_doc, self.layer = el, in_tab, in_doc, layer
@@ -198,13 +267,17 @@ class _Node:
         self.numbered_type, self.numbered_serial = 0, -1
         self.numbered_center, self.numbered_rect = None, Rect()
         self.overlay, self.document = -1, -1
+        self.loose = -1                             # ventana suelta donde está (-1 = la principal)
+        self.window, self.window_class = 0, ""      # la ventana de Windows más próxima por encima
+        self.in_row = False                         # dentro de una fila numerada que admite clic
 
 
 class Target:
     """Un elemento numerable y lo que las fases siguientes necesitan saber de él."""
-    __slots__ = ("element", "point", "rect", "ctype", "is_content", "layer", "overlay", "doc", "serial", "url")
+    __slots__ = ("element", "point", "rect", "ctype", "is_content", "layer", "overlay", "doc", "serial", "url", "loose", "priority")
 
-    def __init__(self, element, point, rect, ctype, is_content, layer, overlay, doc, serial, url):
+    def __init__(self, element, point, rect, ctype, is_content, layer, overlay, doc, serial, url, loose=-1, priority=0):
+        self.loose, self.priority = loose, priority
         self.element, self.point, self.rect, self.ctype = element, point, rect, ctype
         self.is_content, self.layer, self.overlay, self.doc, self.serial, self.url = is_content, layer, overlay, doc, serial, url
 
@@ -218,6 +291,7 @@ class Enumeration:
         self.layer_rects, self.layer_parent = [], []
         self.overlay_rects, self.overlay_parent, self.overlay_doc, self.overlay_elements = [], [], [], []
         self.parent_of_serial = []
+        self.loose_rects = []      # menús y listas abiertos en ventana propia, con botones
         self.hosted = False        # la app aloja su contenido en una ventana de render propia
         self.points = []           # lo que vio la búsqueda: así se comparan dos lecturas
         self.cut = False           # la búsqueda paró por tiempo o por tamaño: no lo vio todo
@@ -264,9 +338,24 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
     for el in extra_roots:
         queue.append(_Node(el, in_doc=True, via_render=True))
 
+    # menús y listas abiertos en ventana propia: cada uno entra por aquí, y no otra vez por la ventana dueña
+    loose_rects, loose_handles = [], set()
+    for handle in loose_windows(hwnd):
+        try:
+            el = uia.ElementFromHandleBuildCache(handle, cache)
+            if not el:
+                continue
+            node = _Node(el)
+            node.loose, node.window = len(loose_rects), handle
+            loose_rects.append(window_rect(handle))
+            loose_handles.add(handle)
+            queue.append(node)
+        except Exception:
+            pass
+
     started = time.time()
     limit_reached = lambda: (time.time() - started >= BFS_BUDGET or visited >= MAX_NODES
-                             or (len(content) >= br.MAX_ELEMENTS and len(chrome) >= br.MAX_ELEMENTS))
+                             or (len(content) >= br.MAX_COLLECT and len(chrome) >= br.MAX_COLLECT))
 
     while queue and not limit_reached():
         node = queue.popleft()
@@ -286,6 +375,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
             except Exception:
                 pass
             parent_role = _cached_text(node.el, _P_ARIA)
+        area_here = area if node.loose < 0 else loose_rects[node.loose]
 
         while child and not limit_reached():
             visited += 1
@@ -297,6 +387,11 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                         repeated_content = child.CachedProcessId in render_pids
                     except Exception:
                         pass
+                window_here, class_here = _cached(child, _P_WINDOW) or node.window, node.window_class
+                if window_here != node.window:
+                    class_here = class_name(window_here)
+                    if window_here in loose_handles:
+                        repeated_content = True
                 system_menu = False
                 if ctype == br.MENUBAR:
                     try:
@@ -304,8 +399,9 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     except Exception:
                         system_menu = True
                 # se poda (ni se numera ni se baja): barra de título, menú de sistema, barra de
-                # desplazamiento (tienen comando propio) y el contenido de render que llegó por arriba
-                if repeated_content or system_menu or ctype in (br.TITLEBAR, br.SCROLLBAR):
+                # desplazamiento (tienen comando propio), celdas de Excel y el contenido que entra por su propia ventana
+                if (repeated_content or system_menu or ctype in (br.TITLEBAR, br.SCROLLBAR)
+                        or br.is_sheet_piece(ctype, class_here)):
                     child = _next(walker, child, cache)
                     continue
                 if is_chromium and out.reload_button is None and not node.in_doc and ctype == br.BUTTON:
@@ -335,7 +431,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     overlay_elements.append(child)
 
                 # poda: subárbol totalmente fuera de la ventana; rect vacío = contenedor, sigue bajando
-                if not rect_valid or rect.intersects(area):
+                if not rect_valid or rect.intersects(area_here):
                     cx, cy = rect.x + rect.width // 2, rect.y + rect.height // 2
                     in_top_band = cy < area.y + BAND_TOP_PX
                     focusable = bool(child.CachedIsKeyboardFocusable)
@@ -357,7 +453,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     image_inside = br.image_inside_numbered(ctype, node.in_numbered)
                     emoji_only = br.is_emoji_only_image(ctype, name)
                     # (6) pieza de una fila ya numerada; (7) botón que ocupa la fila entera
-                    read_only = ctype == br.EDIT and _cached_bool(child, _P_READONLY)
+                    read_only = ctype == br.EDIT and (_cached_bool(child, _P_READONLY) or not focusable)
                     row_piece = (br.cell_inside_row(ctype, node.numbered_type, read_only)
                                  or (node.in_doc and br.link_repeats_row_click(
                                      ctype, node.numbered_type, rect, node.numbered_center)))
@@ -368,7 +464,7 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     numbered_here, serial_here = False, -1
                     if (rect_valid and not exclude and (br.is_interactive(ctype, focusable) or chat_no_role)
                             and child.CachedIsEnabled and not child.CachedIsOffscreen
-                            and area.contains_point(cx, cy) and not behind_taskbar(cx, cy)):
+                            and area_here.contains_point(cx, cy) and not behind_taskbar(cx, cy)):
                         point = (cx, cy)
                         if not br.is_duplicate(taken_points, taken_names, point, name):
                             taken_points.append(point)
@@ -379,10 +475,10 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                             if node.numbered_serial >= 0:
                                 with_numbered_item.add(node.numbered_serial)
                             url = _cached_text(child, _P_VALUE) if ctype == br.HYPERLINK else ""
-                            if node.in_doc and len(content) < br.MAX_ELEMENTS:
-                                content.append(Target(child, point, rect, ctype, True, layer_here, overlay_here, doc_here, serial_here, url))
-                            elif not node.in_doc and len(chrome) < br.MAX_ELEMENTS:
-                                chrome.append(Target(child, point, rect, ctype, False, layer_here, overlay_here, doc_here, serial_here, url))
+                            region = content if node.in_doc else chrome
+                            if len(region) < br.MAX_COLLECT:
+                                region.append(Target(child, point, rect, ctype, node.in_doc, layer_here, overlay_here, doc_here,
+                                                     serial_here, url, node.loose, br.number_priority(ctype, node.in_row)))
 
                     nxt = _Node(child, node.in_tab or ctype == br.TABITEM, node.in_doc or ctype == br.DOCUMENT,
                                 layer_here, node.in_numbered or numbered_here, node.via_render)
@@ -391,20 +487,23 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
                     nxt.numbered_center = (rect.x + rect.width // 2, rect.y + rect.height // 2) if numbered_here else node.numbered_center
                     nxt.numbered_rect = rect if numbered_here else node.numbered_rect
                     nxt.overlay, nxt.document = overlay_here, doc_here
-                    queue.append(nxt)
+                    nxt.loose, nxt.window, nxt.window_class = node.loose, window_here, class_here
+                    nxt.in_row = node.in_row
+                    if numbered_here:
+                        nxt.in_row = ctype in br.ROW_TYPES and (focusable or _cached_bool(child, _P_INVOKABLE))
+                    if not (class_here == "_WwG" and br.is_word_page(ctype, class_here, child.CurrentAutomationId)):
+                        queue.append(nxt)
             except Exception:
                 pass   # el elemento desapareció a mitad de camino
             child = _next(walker, child, cache)
 
     # salida CONTENIDO-PRIMERO; el marco (barra de herramientas, menú) con elementos numerados dentro
     # se queda fuera (regla B)
-    content_ok = [x for x in content if not br.frame_with_numbered_items(x.ctype, x.serial in with_numbered_item)]
-    chrome_ok = [x for x in chrome if not br.frame_with_numbered_items(x.ctype, x.serial in with_numbered_item)]
-    room = br.MAX_ELEMENTS
-    if len(content_ok) + len(chrome_ok) > room:   # no cabe todo: el marco conserva su reserva
-        room -= min(len(chrome_ok), CHROME_RESERVE)
-    out.targets = content_ok[:room]
-    out.targets += chrome_ok[:br.MAX_ELEMENTS - len(out.targets)]
+    found = content + chrome
+    under = br.under_loose_window([x.point for x in found], [x.loose for x in found], loose_rects)
+    out.targets = _within_limit([x for x, hidden in zip(found, under) if not hidden
+                                 and not br.frame_with_numbered_items(x.ctype, x.serial in with_numbered_item)])
+    out.loose_rects = [loose_rects[k] for k in sorted({x.loose for x in found if x.loose >= 0})]
     out.points = [target.point for target in out.targets]
     out.visited, out.elapsed = visited, time.time() - started
     out.cut = out.elapsed >= BFS_BUDGET or visited >= MAX_NODES
@@ -415,6 +514,15 @@ def enumerate_targets(hwnd, area, show_close_tab=False, on_found=None, quick=Fal
     find_ghosts(out, hwnd, started)   # capas, superposiciones y enlaces repetidos, antes de dibujar
     out.elapsed = time.time() - started
     return out
+
+
+def _within_limit(targets):
+    """Los que se quedan con número, en el mismo orden. Con sitio para todos, todos."""
+    priorities = [target.priority for target in targets]
+    frame = sorted((i for i, target in enumerate(targets) if not target.is_content), key=lambda i: priorities[i])
+    for i in frame[:CHROME_RESERVE]:
+        priorities[i] = -1
+    return [target for target, gets in zip(targets, br.who_gets_number(priorities, br.MAX_ELEMENTS)) if gets]
 
 
 def _next(walker, child, cache):
@@ -551,6 +659,14 @@ def physical_click(point):
     _send_mouse(point, _MOUSEEVENTF_LEFTUP)
 
 
+def point_at(point):
+    """Lleva el puntero sin hacer clic: enseña dónde se actuó, y «doble clic» o «clic derecho» caen en lo mismo."""
+    try:
+        _send_mouse((int(point[0]), int(point[1])), 0)
+    except Exception:
+        pass   # enseñar el sitio nunca impide el clic
+
+
 def _act_by_pattern(element, acting):
     """Invoke, Toggle, Select o Expand/Collapse: lo primero que el elemento admita. Llama a `acting()` justo
     antes de actuar. False si no admite ninguno."""
@@ -590,8 +706,9 @@ def _act_by_pattern(element, acting):
     return False   # sin patrón: quien llama cae al clic físico
 
 
-def _in_time(work, seconds, default=None):
-    """Lo que devuelva `work()`, o `default` si falla o tarda más: otro programa colgado no puede parar la voz."""
+def _in_time(work, seconds, default=None, enough=None):
+    """Lo que devuelva `work()`, o `default` si falla o tarda más: otro programa colgado no puede parar la voz.
+    Si `enough()` se cumple antes, no se espera más."""
     import threading
     box = {}
 
@@ -604,7 +721,9 @@ def _in_time(work, seconds, default=None):
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    worker.join(seconds)
+    limit = time.time() + seconds
+    while worker.is_alive() and time.time() < limit and not (enough and enough()):
+        worker.join(max(0, min(0.05, limit - time.time())))
     return box.get("result", default)
 
 
@@ -614,13 +733,24 @@ def act_by_pattern(element):
     refuerzo caería entonces en el diálogo nuevo o en la ventana de debajo."""
     import threading
     turn = threading.Lock()   # quien lo toma primero actúa: el patrón o, si no llegó a tiempo, el clic físico
+    front = user32.GetForegroundWindow()
 
     def acting():
         if not turn.acquire(blocking=False):
             raise TimeoutError("tarde: ya se hizo el clic físico")
 
-    _in_time(lambda: _act_by_pattern(element, acting), CLICK_PATTERN_TIMEOUT)
+    def dialog_open():
+        return turn.locked() and (user32.GetForegroundWindow() != front or not user32.IsWindowEnabled(front))
+
+    _in_time(lambda: _act_by_pattern(element, acting), CLICK_PATTERN_TIMEOUT, enough=dialog_open)
     return not turn.acquire(blocking=False)
+
+
+def mouse_first(target, point, hwnd):
+    """¿Ratón o patrón? Ver buttons_rules.mouse_first; en un programa, solo si nada tapa el punto."""
+    if target.is_content:
+        return True
+    return br.mouse_first(False, program_name(hwnd), target.ctype) and within_reach(point, hwnd, target.loose >= 0)
 
 
 def _rect_now(element):
@@ -645,8 +775,11 @@ def still_in_place(target):
 
 def with_stable_numbers(shown, vacant, result):
     """La lectura nueva `result` con los números que ya están en la pantalla. Devuelve (enumeración, vacantes)."""
-    order = br.stable_numbers([t.point for t in shown.targets], vacant, [t.point for t in result.targets],
-                              lambda i: still_in_place(shown.targets[i]))
+    def still_there(i):
+        target = shown.targets[i]
+        return not any(rect.contains_point(*target.point) for rect in result.loose_rects) and still_in_place(target)
+
+    order = br.stable_numbers([t.point for t in shown.targets], vacant, [t.point for t in result.targets], still_there)
     result.targets = [shown.targets[i] if j < 0 else result.targets[j] for i, j in enumerate(order)]
     return result, [j == br.VACANT for j in order]
 
@@ -817,7 +950,6 @@ class NumberedButtons:
         self._generation = 0          # sube con cada numeración y al cerrar: lo que quede de la anterior se descarta
         self._lock = threading.RLock()
         self._timer = None
-        self._generation = 0      # cada show() y cada hide() la suben: una comprobación vieja se descarta sola
 
     @property
     def targets(self):
@@ -949,7 +1081,7 @@ class NumberedButtons:
                 result, _why = collect_targets(front, quick=True)
                 if result is None or result.cut:   # una lectura cortada no prueba que un elemento se haya ido
                     failed += 1
-                    if failed < 3:
+                    if failed < 3 or shown.cut:   # lo que está a la vista ya salió de una lectura cortada: faltan números
                         continue
                     end = "sin lectura completa"
                 elif front == hwnd and br.same_points(shown.points, result.points):
@@ -1017,18 +1149,15 @@ class NumberedButtons:
             return False
         target = targets[number - 1]
         self._title_before, self._was_loading = window_title(self._hwnd), br.says_loading(self._reload_hint())
-        # contenido web: el Invoke de UIA muchas veces no dispara el manejador de clic de la página,
-        # así que va PRIMERO el clic físico. App nativa: el patrón UIA es más preciso e ignora lo que
-        # tape o dónde esté el cursor, y el clic físico queda de refuerzo.
         try:
-            if target.is_content:
-                rect = current_rect(target.element)   # la página pudo desplazarse desde que se numeró
-                moved = rect is not None and rect != target.rect
-                physical_click((rect.x + rect.width // 2, rect.y + rect.height // 2) if moved else target.point)
-                return True
-            if act_by_pattern(target.element):
-                return True
-            physical_click(target.point)
+            rect = current_rect(target.element)   # la página pudo desplazarse desde que se numeró
+            moved = rect is not None and rect != target.rect
+            point = (rect.x + rect.width // 2, rect.y + rect.height // 2) if moved else target.point
+            if not mouse_first(target, point, self._hwnd):
+                point_at(point)
+                if act_by_pattern(target.element):
+                    return True
+            physical_click(point)
             return True
         except Exception as exc:
             self._restart_timer()

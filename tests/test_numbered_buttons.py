@@ -97,18 +97,20 @@ class Clicking(unittest.TestCase):
     WINDOW = 500
 
     def setUp(self):
-        self.clicks, self.foreground = [], self.WINDOW
+        self.clicks, self.foreground, self.pointed, self.program, self.reachable = [], self.WINDOW, [], "explorer", True
         for name, value in (("start_com", lambda: None), ("physical_click", self.clicks.append), ("load_uia", lambda: (mock.MagicMock(), None)),
+                            ("point_at", self.pointed.append), ("program_name", lambda hwnd: self.program),
+                            ("within_reach", lambda point, hwnd, in_menu: self.reachable),
                             ("CLICK_PATTERN_TIMEOUT", 0.2), ("user32", mock.Mock(GetForegroundWindow=lambda: self.foreground))):
             patcher = mock.patch.object(nb, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def controller(self, element, is_content=False):
+    def controller(self, element, is_content=False, ctype=nb.br.CHECKBOX):
         buttons = nb.NumberedButtons(mock.Mock(), lambda: None, log=lambda *a: None)
         self.addCleanup(buttons.hide)
         rect = nb.Rect.from_ltrb(10, 10, 60, 30)
-        buttons.enumeration = mock.Mock(reload_button=None, targets=[mock.Mock(element=element, is_content=is_content, rect=rect, point=(35, 20))])
+        buttons.enumeration = mock.Mock(reload_button=None, targets=[mock.Mock(element=element, is_content=is_content, rect=rect, point=(35, 20), ctype=ctype, loose=-1)])
         buttons.covered, buttons.active, buttons._hwnd = [False], True, self.WINDOW
         return buttons
 
@@ -119,6 +121,38 @@ class Clicking(unittest.TestCase):
             time.sleep(0.6)          # Invoke no vuelve mientras el diálogo está abierto
         self.assertTrue(self.controller(_Element(invoke)).click(1))
         self.assertEqual((len(opened), self.clicks), (1, []))
+
+    def test_a_dialog_in_front_ends_the_wait(self):
+        def invoke():
+            self.foreground = 900    # el diálogo, delante; Invoke sigue sin volver
+            time.sleep(1.5)
+        started = time.time()
+        with mock.patch.object(nb, "CLICK_PATTERN_TIMEOUT", 1.4):
+            self.assertTrue(self.controller(_Element(invoke)).click(1))
+        self.assertLess(time.time() - started, 0.9)
+        self.assertEqual(self.clicks, [])
+
+    def test_a_button_of_a_program_is_clicked_with_the_mouse_unless_something_covers_it(self):
+        acted = []
+        element = _Element(lambda: acted.append(1))
+        self.assertTrue(self.controller(element, ctype=nb.br.BUTTON).click(1))
+        self.assertEqual((acted, self.clicks), ([], [(35, 20)]))
+        self.reachable = False
+        self.assertTrue(self.controller(element, ctype=nb.br.BUTTON).click(1))
+        self.assertEqual((acted, self.clicks), ([1], [(35, 20)]))
+
+    def test_the_pointer_goes_along_with_the_click(self):
+        acted = []
+        self.assertTrue(self.controller(_Element(lambda: acted.append(1), rect=(10, 210, 60, 230))).click(1))
+        self.assertEqual((acted, self.pointed, self.clicks), ([1], [(35, 220)], []))
+
+    def test_office_is_clicked_with_the_mouse_except_split_buttons(self):
+        acted, self.program = [], "EXCEL"
+        element = _Element(lambda: acted.append(1))
+        self.assertTrue(self.controller(element).click(1))
+        self.assertEqual((acted, self.clicks), ([], [(35, 20)]))
+        self.assertTrue(self.controller(element, ctype=nb.br.SPLITBUTTON).click(1))
+        self.assertEqual((acted, self.clicks), ([1], [(35, 20)]))
 
     def test_a_button_that_closes_its_window_is_not_clicked_twice(self):
         def invoke():
@@ -238,6 +272,109 @@ class OldChecks(unittest.TestCase):
         buttons.overlay.redraw.assert_not_called()
 
 
+class Reach(unittest.TestCase):
+    def test_the_point_has_to_belong_to_the_window_of_the_button(self):
+        main, menu, other = 500, 600, 900
+        for root, in_menu, expected in ((main, False, True), (menu, False, False), (other, False, False),
+                                        (menu, True, True), (main, True, False), (None, False, False)):
+            with mock.patch.object(nb, "user32", mock.Mock(WindowFromPoint=lambda p: root, GetAncestor=lambda h, flag: h)), \
+                    mock.patch.object(nb, "loose_windows", lambda hwnd: [menu]):
+                self.assertEqual(nb.within_reach((1, 1), main, in_menu), expected, (root, in_menu))
+
+
+class _Node:
+    """Nodo de un árbol UIA falso. `rect` = (izquierda, arriba, derecha, abajo)."""
+    CachedIsEnabled, CachedIsOffscreen, CachedProcessId = True, False, 1
+
+    def __init__(self, ctype, name="", rect=(0, 0, 1000, 800), children=(), focusable=None, window=None, automation_id=""):
+        self.CachedControlType, self.CachedName, self.rect, self.children = ctype, name, rect, list(children)
+        self.CachedIsKeyboardFocusable = ctype in nb.br.INTERACTIVE_TYPES if focusable is None else focusable
+        self.CurrentAutomationId, self.properties = automation_id, {nb._P_WINDOW: window}
+        self.CurrentIsOffscreen = False
+        for child, following in zip(self.children, self.children[1:] + [None]):
+            child.following = following
+
+    @property
+    def CachedBoundingRectangle(self):
+        return mock.Mock(**dict(zip(("left", "top", "right", "bottom"), self.rect)))
+    CurrentBoundingRectangle = CachedBoundingRectangle
+
+    def GetCachedPropertyValue(self, prop):
+        return self.properties.get(prop)
+
+
+class Enumerating(unittest.TestCase):
+    """La búsqueda entera sobre árboles falsos: qué se queda con número."""
+    MAIN, MENU = 500, 600
+    B = nb.br
+
+    def names(self, root, loose=None, classes=None):
+        loose = loose or {}
+        roots = {self.MAIN: root, **loose}
+        walker = mock.Mock(GetFirstChildElementBuildCache=lambda el, cache: el.children[0] if el.children else None,
+                           GetNextSiblingElementBuildCache=lambda el, cache: el.following)
+        uia = mock.Mock(RawViewWalker=walker, ElementFromHandleBuildCache=lambda hwnd, cache: roots[hwnd])
+        with mock.patch.multiple(nb, load_uia=lambda: (None, uia), render_windows=lambda hwnd, *a: [], behind_taskbar=lambda x, y: False,
+                                 loose_windows=lambda hwnd: list(loose), class_name=lambda hwnd: (classes or {}).get(hwnd, ""),
+                                 window_rect=lambda hwnd: nb.Rect.from_ltrb(*roots[hwnd].rect)):
+            self.result = nb.enumerate_targets(self.MAIN, nb.Rect(0, 0, 1000, 800))
+        return [target.element.CachedName for target in self.result.targets]
+
+    def test_an_open_menu_takes_the_place_of_what_it_covers(self):
+        B = self.B
+        def menu():
+            return _Node(B.MENU, "", (100, 100, 300, 300), [_Node(50011, "Copiar", (100, 100, 300, 130)), _Node(50011, "Pegar", (100, 130, 300, 160))],
+                         window=self.MENU)
+        bar = [_Node(B.BUTTON, "Negrita", (110, 105, 140, 125)), _Node(B.BUTTON, "Zoom", (700, 105, 740, 125))]
+        # la ventana del menú también cuelga de la principal: se mira una sola vez
+        names = self.names(_Node(B.WINDOW, children=[_Node(B.TOOLBAR, children=bar), menu()]), {self.MENU: menu()})
+        self.assertEqual(sorted(names), ["Copiar", "Pegar", "Zoom"])
+        self.assertEqual(self.result.loose_rects, [nb.Rect(100, 100, 200, 200)])
+
+    def test_a_menu_that_sticks_out_of_the_window_keeps_all_its_numbers(self):
+        menu = _Node(self.B.MENU, "", (900, 700, 1200, 1000), [_Node(50011, "Abrir", (900, 900, 1200, 930))], window=self.MENU)
+        self.assertEqual(self.names(_Node(self.B.WINDOW), {self.MENU: menu}), ["Abrir"])
+
+    def test_with_more_than_99_the_rows_keep_their_number(self):
+        B = self.B
+        rows = [_Node(B.DATAITEM, f"correo {i}", (300, 10 * i, 900, 10 * i + 9), focusable=True, children=[
+                    _Node(B.CHECKBOX, f"marcar {i}", (300, 10 * i, 309, 10 * i + 9)), _Node(B.BUTTON, f"estrella {i}", (320, 10 * i, 329, 10 * i + 9)),
+                    _Node(B.BUTTON, f"etiqueta {i}", (340, 10 * i, 349, 10 * i + 9))]) for i in range(50)]
+        folders = [_Node(B.BUTTON, f"carpeta {i}", (10, 20 * i, 200, 20 * i + 15)) for i in range(20)]
+        tabs = [_Node(B.TABITEM, f"pestaña {i}", (50 * i, 700, 50 * i + 40, 720)) for i in range(18)]
+        names = self.names(_Node(B.WINDOW, children=tabs + [_Node(B.DOCUMENT, children=[_Node(B.LIST, children=rows), _Node(B.LIST, children=folders)])]))
+        self.assertEqual(len(names), 99)
+        count = lambda word: sum(name.startswith(word) for name in names)
+        self.assertEqual([count(w) for w in ("correo", "carpeta", "pestaña", "estrella", "etiqueta")], [50, 20, 18, 0, 0])
+        self.assertEqual(count("marcar"), 11, "lo que sobra es para las casillas")
+
+    def test_with_room_for_everybody_nothing_changes(self):
+        B = self.B
+        row = _Node(B.DATAITEM, "correo", (300, 10, 900, 40), focusable=True, children=[_Node(B.CHECKBOX, "marcar", (300, 10, 320, 40)),
+                                                                                       _Node(B.BUTTON, "estrella", (340, 10, 360, 40))])
+        self.assertEqual(self.names(_Node(B.WINDOW, children=[_Node(B.DOCUMENT, children=[row])])), ["correo", "marcar", "estrella"])
+
+    def test_a_column_where_nobody_can_type_gets_no_number(self):
+        B = self.B
+        columns = [_Node(B.EDIT, "Nombre", (300, 10, 500, 40), focusable=True), _Node(B.EDIT, "Fecha", (520, 10, 700, 40), focusable=False)]
+        file = _Node(B.LISTITEM, "informe.pdf", (300, 10, 900, 40), focusable=True, children=columns)
+        self.assertEqual(self.names(_Node(B.WINDOW, children=[_Node(B.LIST, children=[file])])), ["informe.pdf", "Nombre"])
+
+    def test_excel_numbers_the_ribbon_and_the_sheet_tabs(self):
+        B, sheet = self.B, 701
+        cells = [_Node(B.DATAITEM, f"A{i}", (10, 100 + 10 * i, 90, 109 + 10 * i), focusable=True) for i in range(30)]
+        book = _Node(B.PANE, window=sheet, children=[_Node(B.DATAGRID, children=cells), _Node(B.TABITEM, "Hoja1", (10, 700, 60, 720))])
+        ribbon = _Node(B.TOOLBAR, children=[_Node(B.BUTTON, "Negrita", (10, 60, 40, 80))])
+        self.assertEqual(self.names(_Node(B.WINDOW, children=[ribbon, book]), classes={sheet: "EXCEL7"}), ["Negrita", "Hoja1"])
+
+    def test_the_text_of_word_is_one_number(self):
+        B, page = self.B, 702
+        text = _Node(B.EDIT, "Página 1", (200, 100, 800, 700), window=page, automation_id="UIA_AutomationId_Word_Content_1",
+                     children=[_Node(B.HYPERLINK, "un enlace", (210, 110, 300, 120)), _Node(B.IMAGE, "foto", (210, 200, 300, 300), focusable=True)])
+        ribbon = _Node(B.TOOLBAR, children=[_Node(B.BUTTON, "Negrita", (10, 60, 40, 80))])
+        self.assertEqual(self.names(_Node(B.WINDOW, children=[ribbon, text]), classes={page: "_WwG"}), ["Página 1", "Negrita"])
+
+
 class Completing(unittest.TestCase):
     """La pantalla sigue cambiando después de numerar. `screen` es lo que ve cada lectura."""
     PAGE = 700
@@ -325,6 +462,17 @@ class Completing(unittest.TestCase):
         self.assertIsNone(self.drawn[1][2])
         self.assertFalse(self.buttons.click(3))
 
+    def test_a_menu_that_opens_later_takes_the_number_of_what_it_covers(self):
+        def shown(i, point):
+            element = mock.Mock(CurrentIsOffscreen=False, CurrentBoundingRectangle=mock.Mock(left=point[0], top=point[1], right=point[0] + 9, bottom=point[1] + 9))
+            return mock.Mock(element=element, point=point, rect=nb.Rect(point[0], point[1], 9, 9))
+        before, after = nb.Enumeration(), nb.Enumeration()
+        before.targets = [shown(i, (10 * i, 100)) for i in range(99)]
+        after.targets = before.targets[2:] + [mock.Mock(point=(5, 300)), mock.Mock(point=(5, 340))]      # las dos opciones del menú
+        after.loose_rects = [nb.Rect(0, 90, 15, 300)]
+        _, vacant = nb.with_stable_numbers(before, [False] * 99, after)
+        self.assertEqual([i for i, gone in enumerate(vacant) if gone], [0, 1])
+
     def test_a_reading_cut_short_proves_nothing(self):
         self.screen = self.row(5)
         self.buttons.show()
@@ -332,6 +480,14 @@ class Completing(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.reads == 4))
         time.sleep(0.1)
         self.assertEqual(len(self.drawn), 1)
+
+    def test_a_first_reading_cut_short_is_completed_when_the_program_answers(self):
+        self.screen, self.cut = self.row(2), True          # el PC va cargado: el diálogo recién abierto casi no contesta
+        self.buttons.show()
+        self.assertTrue(self.wait(lambda: self.reads >= 7))
+        self.screen, self.cut = self.row(9), False
+        self.assertTrue(self.wait(lambda: len(self.drawn) == 2))
+        self.assertEqual(self.drawn[1], self.row(9))
 
     def test_something_that_never_stops_moving_is_left_alone(self):
         self.screen = self.row(5)

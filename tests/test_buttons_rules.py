@@ -314,6 +314,33 @@ class SmallSignals(unittest.TestCase):
         for hint in ("Volver a cargar esta página", "Recarregar esta página", "Reload this page", "", None):
             self.assertFalse(br.says_loading(hint), hint)
 
+    def test_a_menu_in_its_own_window_hides_the_buttons_under_it(self):
+        submenu, menu = Rect(400, 100, 200, 200), Rect(200, 50, 240, 600)       # de arriba abajo
+        centers = [(220, 60), (700, 60), (300, 300), (420, 150), (450, 150)]
+        self.assertEqual(br.under_loose_window(centers, [-1, -1, 1, 1, 0], [submenu, menu]), [True, False, False, True, False])
+        self.assertEqual(br.under_loose_window([(220, 60)], [-1], [menu]), [False], "un texto de ayuda no quita números")
+
+    def test_rows_go_first_then_checkboxes_then_the_rest(self):
+        self.assertEqual([br.number_priority(t, True) for t in (br.TREEITEM, br.CHECKBOX, br.BUTTON)], [0, 1, 2])
+        self.assertEqual(br.number_priority(br.BUTTON, False), 0)
+        self.assertEqual(br.who_gets_number([0, 1, 2, 0, 0], 4), [True, True, False, True, True])
+        self.assertEqual(br.who_gets_number([2, 1, 0], 99), [True, True, True], "con sitio, todos")
+
+    def test_office_cells_and_page_text_are_not_buttons(self):
+        for control_type in (br.DATAGRID, br.DATAITEM, 50034, 50035, 50036):
+            self.assertTrue(br.is_sheet_piece(control_type, "EXCEL7"))
+        self.assertFalse(br.is_sheet_piece(br.TABITEM, "EXCEL7"), "la pestaña de la hoja se queda")
+        self.assertFalse(br.is_sheet_piece(br.DATAITEM, "Chrome_WidgetWin_1"), "la fila de un correo web se queda")
+        self.assertTrue(br.is_word_page(br.EDIT, "_WwG", "UIA_AutomationId_Word_Content_1"))
+        self.assertFalse(br.is_word_page(br.EDIT, "_WwG", "UIA_AutomationId_Word_Page_1"), "es el camino hasta el texto")
+
+    def test_when_the_mouse_goes_first(self):
+        for is_content, program, control_type in ((True, "chrome", br.SPLITBUTTON), (False, "notepad", br.BUTTON), (False, "", br.MENUITEM),
+                                                  (False, "EXCEL", br.LISTITEM)):
+            self.assertTrue(br.mouse_first(is_content, program, control_type), (program, control_type))
+        for program, control_type in (("EXCEL", br.SPLITBUTTON), ("WINWORD", br.COMBOBOX), ("explorer", br.LISTITEM), ("notepad", br.CHECKBOX)):
+            self.assertFalse(br.mouse_first(False, program, control_type), (program, control_type))
+
     def test_only_the_system_menu_loses_its_numbers(self):
         self.assertTrue(br.is_system_menu("SystemMenuBar"))
         for menu in ("docs-menubar", "MenuBar", "", None):
