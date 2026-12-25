@@ -481,6 +481,14 @@ class Completing(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(len(self.drawn), 1)
 
+    def test_a_first_reading_cut_short_is_completed_when_the_program_answers(self):
+        self.screen, self.cut = self.row(2), True          # el PC va cargado: el diálogo recién abierto casi no contesta
+        self.buttons.show()
+        self.assertTrue(self.wait(lambda: self.reads >= 7))
+        self.screen, self.cut = self.row(9), False
+        self.assertTrue(self.wait(lambda: len(self.drawn) == 2))
+        self.assertEqual(self.drawn[1], self.row(9))
+
     def test_something_that_never_stops_moving_is_left_alone(self):
         self.screen = self.row(5)
         with mock.patch.object(nb, "with_stable_numbers", lambda shown, vacant, result: (result, vacant)):

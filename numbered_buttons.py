@@ -1081,7 +1081,7 @@ class NumberedButtons:
                 result, _why = collect_targets(front, quick=True)
                 if result is None or result.cut:   # una lectura cortada no prueba que un elemento se haya ido
                     failed += 1
-                    if failed < 3:
+                    if failed < 3 or shown.cut:   # lo que está a la vista ya salió de una lectura cortada: faltan números
                         continue
                     end = "sin lectura completa"
                 elif front == hwnd and br.same_points(shown.points, result.points):
