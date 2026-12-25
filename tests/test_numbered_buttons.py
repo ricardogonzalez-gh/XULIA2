@@ -258,7 +258,7 @@ class Completing(unittest.TestCase):
 
         user32 = mock.Mock(GetForegroundWindow=lambda: self.front)
         for name, value in (("collect_targets", collect_targets), ("user32", user32), ("class_name", lambda hwnd: ""), ("monitor_rect", lambda hwnd: None),
-                            ("window_title", lambda hwnd: self.title), ("RENEW_WAIT", 0.02), ("OLD_PAGE_CAP", 0.3), ("FOLLOW_PAUSE", 0.03),
+                            ("window_title", lambda hwnd: self.title), ("_in_time", lambda work, seconds, default=None: work()), ("RENEW_WAIT", 0.02), ("OLD_PAGE_CAP", 0.3), ("FOLLOW_PAUSE", 0.03),
                             ("FOLLOW_CAP", 1.0), ("FOLLOW_LOADING_CAP", 0.6)):
             patcher = mock.patch.object(nb, name, value)
             patcher.start()
