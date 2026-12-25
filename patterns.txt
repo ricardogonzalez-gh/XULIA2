@@ -232,10 +232,10 @@ primero=\b(primero|sinal primeiro)\b
 primera=\b(primera|sinal primeira)\b
 angulo=\b([áaA]ngulo|sinal ângulo)\b
 
-acentotilde=\bacento\s+(?:tilde|til)\b
 puntoycoma=\b(punto\s*y\s*coma|puntoycoma|semi vírgula)\b
 dospuntos=\b(dos\s*puntos|dospuntos)|dois pontos\b
 puntoyaparte=\bpunto\s*y\s*aparte|puntoyaparte\b
+acentotilde=\bacento\s+(?:tilde|til)\b
 punto=\b(punto|ponto)\b
 coma=\b(coma|vírgula)\b
 
