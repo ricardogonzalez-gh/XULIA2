@@ -42,6 +42,7 @@ CAPTION_NAMES = {"minimizar", "maximizar", "restaurar", "fechar",     # pt
                  "cerrar"}                                            # es
 DUPLICATE_DISTANCE = 6   # px: points closer than this with the same name are the same element
 MAX_ELEMENTS = 99        # largest number that can be said
+MENU_MARGIN = 12         # px entre una opción y el borde de la ventana de su menú
 TINY_PX = 32             # a day of the small calendar in a web agenda measures 24
 MAX_COLLECT = 400        # candidates gathered before choosing who gets those numbers (who_gets_number)
 
@@ -166,15 +167,34 @@ def under_loose_window(centers, loose_of, loose_rects):
             for center, mine in zip(centers, loose_of)]
 
 
-def loose_window_of(parent_type, parent_rect, rect, parent_loose, loose_rects):
+def loose_window_of(parent_type, parent_rect, rect, parent_loose, loose_rects, menu=-1):
     """En qué ventana suelta está un elemento. En LibreOffice la ventana del menú viene vacía: sus opciones llegan
     por la principal, como hijas de lo que abrió el menú. La que se dibuja FUERA de quien la abrió y DENTRO de una
-    ventana suelta es de esa ventana. Por el centro: la primera opción roza 1 o 2 px a quien la abrió."""
+    ventana suelta es de esa ventana. Por el centro: la primera opción roza 1 o 2 px a quien la abrió. `menu`: la
+    ventana del menú según todas sus opciones (menu_window); va antes que un aviso que tape una de ellas."""
     center = rect.center()
     if (parent_type not in (MENUITEM, COMBOBOX, SPLITBUTTON, BUTTON) or parent_rect.is_empty
             or parent_rect.contains_point(*center)):
         return parent_loose
+    if menu >= 0 and loose_rects[menu].contains_point(*center):
+        return menu
     return next((k for k, loose in enumerate(loose_rects) if loose.contains_point(*center)), parent_loose)
+
+
+def menu_window(parent_rect, options, loose_rects):
+    """La ventana suelta que contiene más opciones del menú (la de más arriba si empatan), o -1."""
+    centers = [o.center() for o in options if o.width > 1 and o.height > 1 and not parent_rect.contains_point(*o.center())]
+    inside = [sum(loose.contains_point(*center) for center in centers) for loose in loose_rects]
+    return inside.index(max(inside)) if any(inside) else -1
+
+
+def is_open_option(control_type, parent_type, rect, loose, parent_loose, loose_rects):
+    """¿Una opción que dice estar "fuera de la pantalla" está a la vista? En los programas .NET antiguos el menú abierto
+    lo dice de todas menos la primera. Lo está si ocupa el ancho de la ventana del menú; las de uno cerrado miden cero."""
+    if control_type != MENUITEM or parent_type != MENUITEM or loose < 0 or loose == parent_loose:
+        return False
+    menu = loose_rects[loose]
+    return abs(rect.x - menu.x) <= MENU_MARGIN and abs(rect.right - menu.right) <= MENU_MARGIN
 
 
 def frame_of_loose_window(control_type, loose):

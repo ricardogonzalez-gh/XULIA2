@@ -375,6 +375,20 @@ class Enumerating(unittest.TestCase):
         self.assertEqual({t.element.CachedName: t.window for t in self.result.targets},
                          {"Celdas": self.MENU, "Formato": None, "Libre": None, "Negrita": 601, "Texto": self.MENU})
 
+    def test_an_old_dotnet_menu_says_its_options_are_off_screen(self):
+        B = self.B
+        def option(name, top, offscreen, rect=None, children=()):
+            node = _Node(B.MENUITEM, name, rect or (424, top, 589, top + 22), children)
+            node.CachedIsOffscreen = offscreen
+            return node
+        closed = option("Oculta", 0, True, (0, 0, 0, 0))
+        file_menu = _Node(B.MENUITEM, "Archivo", (424, 199, 485, 219),
+                          [option("Abrir", 220, False), option("Guardar", 242, True), option("Salir", 264, True, None, [closed])])
+        bar = _Node(B.MENUBAR, "", (400, 199, 1000, 219), [file_menu])
+        loose = {601: _Node(B.WINDOW, "", (424, 242, 589, 264)), self.MENU: _Node(B.WINDOW, "", (424, 218, 590, 310))}
+        self.assertEqual(sorted(self.names(_Node(B.WINDOW, children=[bar]), loose)), ["Abrir", "Archivo", "Guardar", "Salir"])
+        self.assertEqual({t.window for t in self.result.targets if t.element.CachedName != "Archivo"}, {self.MENU}, "el aviso no se queda con la opción que tapa")
+
     def test_a_menu_whose_frame_gives_the_wrong_place(self):
         B = self.B
         frame = _Node(B.PANE, "", (0, -6, 990, 90), [_Node(B.MENUITEM, "Nombre", (360, 140, 600, 170))])

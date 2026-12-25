@@ -339,6 +339,19 @@ class SmallSignals(unittest.TestCase):
         submenu = Rect(431, 69, 200, 150)
         self.assertEqual(br.loose_window_of(br.MENUITEM, Rect(199, 69, 234, 22), Rect(431, 71, 170, 22), 1, [submenu, menu]), 0)
 
+    def test_the_options_of_an_old_dotnet_menu(self):
+        # medido en la 1.5: todas menos la primera dicen estar fuera de la pantalla; un aviso tapa la segunda
+        opener, menu, notice = Rect(424, 199, 61, 20), Rect(424, 218, 166, 92), Rect(424, 242, 165, 22)
+        options = [Rect(424, 220 + 22 * i, 165, 22) for i in range(3)]
+        self.assertEqual(br.menu_window(opener, options, [notice, menu]), 1)
+        self.assertEqual(br.menu_window(opener, [Rect(), Rect()], [notice, menu]), -1, "menú cerrado")
+        self.assertEqual(br.loose_window_of(br.MENUITEM, opener, options[1], -1, [notice, menu], menu=1), 1)
+        for option in options:
+            self.assertTrue(br.is_open_option(br.MENUITEM, br.MENUITEM, option, 1, -1, [notice, menu]))
+        for args in ((br.MENUITEM, br.MENUITEM, Rect(485, 242, 139, 22), 1), (br.MENUITEM, br.MENUITEM, options[0], -1),
+                     (br.BUTTON, br.MENUITEM, options[0], 1)):
+            self.assertFalse(br.is_open_option(*args, -1, [notice, menu]), args)
+
     def test_the_frame_of_a_menu_window_does_not_stop_the_search(self):
         self.assertTrue(br.frame_of_loose_window(br.PANE, 0))
         self.assertFalse(br.frame_of_loose_window(br.PANE, -1))
