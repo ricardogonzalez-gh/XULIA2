@@ -952,6 +952,7 @@ AUTO_HIDE_SECONDS = 45   # red de seguridad: la pantalla nunca se queda con núm
 RENEW_WAIT = 0.4          # s entre el clic y la lectura siguiente
 OLD_PAGE_CAP = 3.0        # s: lo que se espera, sin números, a que se vaya la página anterior
 FOLLOW_PAUSE = 0.6        # s entre lecturas de fondo
+FOLLOW_SETTLE = 4.0       # s sin cambios para darla por quieta: lo que un sitio trae a los 2,5 s se quedaba sin número
 FOLLOW_CAP = 10.0         # s de lecturas de fondo con la página ya en la pantalla
 FOLLOW_LOADING_CAP = 30.0 # s esperando a que el sitio responda
 FOLLOW_REDRAWS = 4        # un reloj o un carrusel no puede redibujar sin parar
@@ -1094,7 +1095,7 @@ class NumberedButtons:
     def _complete(self, hwnd, shown, generation, after_click):
         waiting = after_click and self.page_loading
         seen, resting, total = (hwnd, window_title(hwnd)), False, 0
-        started = page_since = time.time()
+        started = page_since = changed = time.time()
         same = failed = redraws = 0
         while total < FOLLOW_REDRAWS_TOTAL:
             time.sleep(FOLLOW_PAUSE)
@@ -1106,11 +1107,11 @@ class NumberedButtons:
                 if now == seen:
                     continue
                 resting = False
-                started = page_since = time.time()
+                started = page_since = changed = time.time()
                 same = failed = redraws = 0
             seen = now   # antes de leer: lo que cambie durante la lectura la reabre
             if after_click and not total and self._old_page_showing():
-                page_since = time.time()
+                page_since = changed = time.time()
                 if page_since - started <= FOLLOW_LOADING_CAP:
                     continue
                 end = "la página no llegó"
@@ -1125,7 +1126,10 @@ class NumberedButtons:
                     end = "sin lectura completa"
                 elif front == hwnd and br.same_points(shown.points, result.points):
                     same += 1
-                    if same < 2:
+                    if same == 2 and waiting and self.on_page_loaded:   # el aviso no espera a que se dé por quieta
+                        waiting = self.page_loading = False
+                        self.on_page_loaded(True)
+                    if same < 2 or time.time() - changed < FOLLOW_SETTLE:
                         continue
                     end = "la pantalla está quieta"
                 elif redraws >= FOLLOW_REDRAWS:
@@ -1142,7 +1146,7 @@ class NumberedButtons:
                     if drawn is None:
                         return
                     hwnd, shown, generation = front, result, drawn
-                    redraws, total = redraws + 1, total + 1
+                    redraws, total, changed = redraws + 1, total + 1, time.time()
                     continue
             resting = True
             self.log(f"Botones: seguimiento, {redraws} redibujados, {end}")
