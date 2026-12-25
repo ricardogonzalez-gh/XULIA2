@@ -410,9 +410,21 @@ class ButtonOverlay:
                     self.visible = False
 
 
+# pyautogui se bloquea a propósito con el cursor en una esquina ("fail-safe", pensado para quien tiene
+# ratón y teclado). Aquí el cursor llega a las esquinas por voz ("ratón arriba", "ratón izquierda") y, una
+# vez allí, TODAS las teclas y movimientos fallaban, incluido el que lo sacaría de la esquina.
+pyautogui.FAILSAFE = False
+
+
 class VoiceControlAssistant:
     def __init__(self):
         self.recognizer = sr.Recognizer()
+        # Escucha: el hilo del micrófono deja aquí cada frase y otro hilo la reconoce
+        self._audio_queue = Queue()
+        self._mic_failed = False          # ya se avisó de que el micrófono no responde
+        self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
+        self._mouse_held = False          # "ratón mantener"
+        self._heard_at = 0                # instante en que terminó de decirse la frase que se está ejecutando
         self.toaster = ToastNotifier()
         self.grid = GridOverlay(rows=15, cols=20)
         self.button_overlay = ButtonOverlay()
@@ -1170,9 +1182,11 @@ class VoiceControlAssistant:
             print("Error mostrando mensaje de sistema:", e)
 
     def start(self):
-        recognizer_thread = threading.Thread(target=self._listen_loop, daemon=True)
+        listen_thread = threading.Thread(target=self._listen_loop, daemon=True)
+        recognizer_thread = threading.Thread(target=self._recognize_loop, daemon=True)
         processor_thread = threading.Thread(target=self._process_commands, daemon=True)
         mouse_thread = threading.Thread(target=self._mouse_move_loop, daemon=True)
+        listen_thread.start()
         recognizer_thread.start()
         processor_thread.start()
         mouse_thread.start()
@@ -1221,18 +1235,16 @@ class VoiceControlAssistant:
                         y = min(screen_height - 1, y + d)
                     pyautogui.moveTo(x, y)
                 except Exception as e:
-                    msg = f"Excepción al obtener rectángulo del control: {e}"
-                    print(msg)
-                    traceback.print_exc()
-                    try:
-                        self.notify(msg)
-                    except Exception:
-                        pass
+                    # sin parar aquí, el mismo error se repetiría en cada vuelta (cada 15 ms)
+                    self.mouse_direction = None
+                    print(f"Error al mover el ratón: {e}")
+                    self.notify("El ratón se detuvo: Windows no permitió moverlo")
             time.sleep(delay)
 
     def stop(self):
         self.running = False
         self.active = False
+        self._release_inputs()
         self.grid.hide()
         self.button_mode = False
         self.button_targets = []
@@ -1243,6 +1255,27 @@ class VoiceControlAssistant:
             except Exception:
                 pass
         sys.exit(0)
+
+    def _release_inputs(self):
+        """Suelta las teclas y botones que un comando dejó pulsados y detiene el ratón.
+
+        Al desactivar o salir ya no hay voz que los suelte: un Control o un Shift pulsado deja el teclado
+        inservible para cualquiera (y para el siguiente programa que controle el equipo).
+        """
+        self.mouse_direction = None
+        for flag, key in (('_ctrl_down', 'ctrl'), ('_alt_down', 'alt'), ('_shift_down', 'shift'), ('_single_shift', 'shift')):
+            if getattr(self, flag, False):
+                try:
+                    pyautogui.keyUp(key)
+                except Exception as exc:
+                    print(f"No se pudo soltar {key}: {exc}")
+                setattr(self, flag, False)
+                if flag == '_single_shift':
+                    self._shift_locked = False
+        if getattr(self, '_altgr_down', False):
+            self._release_altgr()
+        if getattr(self, '_mouse_held', False):
+            self._mouse_release_left()
 
     def activate(self):
         self.active = True
@@ -1255,6 +1288,7 @@ class VoiceControlAssistant:
 
     def deactivate(self):
         self.active = False
+        self._release_inputs()
         self.notify("Asistente desactivado")
         try:
             self._update_tray_icon()
@@ -1263,6 +1297,7 @@ class VoiceControlAssistant:
 
     def pause_temporarily(self, seconds=30):
         self.active = False
+        self._release_inputs()
         self.silenced_until = time.time() + seconds
         self.notify(f"Asistente desactivado temporalmente {seconds}s")
         try:
@@ -1273,96 +1308,113 @@ class VoiceControlAssistant:
     def _process_commands(self):
         while self.running:
             try:
-                text = self.command_queue.get(timeout=0.5)
+                text, self._heard_at = self.command_queue.get(timeout=0.5)
             except Exception:
                 continue
-            self._handle_command(text)
+            try:
+                self._handle_command(text)
+            except Exception as exc:
+                # si este hilo muere, el programa sigue oyendo pero no vuelve a obedecer
+                print(f"Error al ejecutar el comando: {exc}")
+                traceback.print_exc()
+
+    # --- Escucha ---
+    # Dos hilos: uno solo lee el micrófono y otro reconoce. En un mismo hilo, mientras se esperaba la
+    # respuesta de Google nadie leía el micrófono y se perdía el comienzo de la frase siguiente.
+    MIC_RETRY_SECONDS = (2, 5, 10)   # esperas entre intentos de abrir el micrófono
+    GOOGLE_TIMEOUT = 6               # sin límite, una conexión colgada dejaba el programa sordo
+    GOOGLE_RETRY_SECONDS = 30        # tras un fallo de red, tiempo usando Vosk antes de volver a probar
 
     def _listen_loop(self):
-        # Keep the microphone open and listening, but when the assistant is
-        # inactive only accept the 'activate' command. This preserves device
-        # detection while preventing other commands from being handled.
-        try:
-            if self.mic_index is not None:
-                mic = sr.Microphone(device_index=self.mic_index)
-            else:
-                mic = sr.Microphone()
-        except Exception as exc:
-            print("Error al abrir el micrófono:", exc)
-            self.notify("Error de micrófono")
-            return
-
-        with mic as source:
-            # Calibration and recognizer tuning
+        """Mantiene el micrófono abierto; si falla o se desconecta, lo vuelve a abrir."""
+        attempt = 0
+        while self.running:
+            started = time.time()
             try:
-                # Longer calibration so ambient-noise adapts better
-                # and to avoid chopping words at the start of speech.
+                self._capture_from_microphone()
+            except Exception as exc:
+                print("Error de micrófono:", exc)
+            if not self.running:
+                return
+            if time.time() - started > 60:
+                attempt = 0   # funcionó un buen rato: es un fallo nuevo
+            if not self._mic_failed:
+                self._mic_failed = True
+                self.notify("Error de micrófono: se reintenta solo")
+            time.sleep(self.MIC_RETRY_SECONDS[min(attempt, len(self.MIC_RETRY_SECONDS) - 1)])
+            attempt += 1
+
+    def _tune_recognizer(self):
+        """Umbrales de la detección de frases."""
+        self.recognizer.dynamic_energy_threshold = True
+        self.recognizer.energy_threshold = 150
+        # silencio que termina la frase: con menos se cortan las frases con pausas cortas
+        self.recognizer.pause_threshold = 0.9
+        self.recognizer.non_speaking_duration = 0.9
+        # Mínimo de voz para aceptar una frase; lo más corto se DESCARTA sin reconocerlo. Con 0,5 s se perdían
+        # "enter", "tab", "copiar", "dos"... Con 0,15 s pasan y los golpes (clics, teclas) siguen fuera.
+        self.recognizer.phrase_threshold = 0.15
+        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
+
+    def _open_microphone(self):
+        if self.mic_index is not None:
+            return sr.Microphone(device_index=self.mic_index)
+        return sr.Microphone()
+
+    def _capture_from_microphone(self):
+        """Lee frases del micrófono y las deja en `_audio_queue`. Sale con una excepción si el micrófono falla."""
+        source = self._open_microphone().__enter__()
+        # SpeechRecognition no avisa si no pudo abrir el dispositivo: deja `stream` en None
+        if source.stream is None:
+            raise OSError("no se pudo abrir el micrófono")
+        try:
+            try:
                 self.recognizer.adjust_for_ambient_noise(source, duration=1.2)
+            except OSError:
+                raise
             except Exception as exc:
                 print("No se pudo ajustar ruido ambiente:", exc)
-            try:
-                self.recognizer.dynamic_energy_threshold = True
-                self.recognizer.energy_threshold = 150
-            except Exception:
-                pass
-            # Tune pause/phrase thresholds to help capture very short words.
-            # Lower the phrase_threshold so one-word utterances are accepted,
-            # and reduce non-speaking durations so the recognizer doesn't
-            # require long continuous speech to start/stop.
-            # Increase pause thresholds so short pauses inside words/phrases
-            # are less likely to be interpreted as end-of-utterance.
-            self.recognizer.pause_threshold = 0.9
-            if hasattr(self.recognizer, "non_speaking_duration"):
-                self.recognizer.non_speaking_duration = 0.9
-            if hasattr(self.recognizer, "phrase_threshold"):
-                # Accept very short utterances (e.g. single words shorter than 0.6s)
-                try:
-                    # Increase phrase threshold to reduce segmentation
-                    # inside words/phrases.
-                    self.recognizer.phrase_threshold = 0.5
-                except Exception:
-                    pass
-            self.notify("Xulia2 listo para escuchar")
-
+            self._tune_recognizer()
+            self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
+            self._mic_failed = False
             while self.running:
-                # Respect temporary silence period
+                # en pausa no se escucha: ni se graba ni se envía nada a reconocer
                 if not self.active and time.time() < self.silenced_until:
                     time.sleep(0.5)
                     continue
                 try:
-                    # Use a short phrase_time_limit so single-word utterances
-                    # are captured even if silence boundaries are imperfect.
-                    # Remove phrase_time_limit to rely on silence thresholds
-                    # for end-of-utterance detection; this prevents forced
-                    # truncation that can cut words in the middle.
                     audio = self.recognizer.listen(source, timeout=6)
                 except sr.WaitTimeoutError:
                     continue
-                except Exception as exc:
-                    print("Error en listen:", exc)
-                    traceback.print_exc()
-                    continue
+                self._audio_queue.put((audio, time.time()))
+        finally:
+            try:
+                source.__exit__(None, None, None)
+            except Exception:
+                pass
 
-                engine_used, text = self._recognize_audio(audio)
-                if not text:
-                    continue
+    def _recognize_loop(self):
+        while self.running:
+            try:
+                audio, captured_end = self._audio_queue.get(timeout=0.5)
+            except Empty:
+                continue
+            try:
+                self._process_audio(audio, captured_end)
+            except Exception as exc:
+                print("Error al reconocer:", exc)
+                traceback.print_exc()
 
-                # If inactive, only allow the 'activate' command through
-                if not self.active:
-                    try:
-                        cmd = self._get_recognized_command(text)
-                        if cmd == 'activate':
-                            self._show_recognition_system_message(engine_used, text)
-                            self.command_queue.put(text)
-                        else:
-                            # ignore other commands while inactive
-                            continue
-                    except Exception:
-                        continue
-
-                else:
-                    self._show_recognition_system_message(engine_used, text)
-                    self.command_queue.put(text)
+    def _process_audio(self, audio, captured_end):
+        """Reconoce una frase y la pasa al hilo de comandos, con el instante en que se dijo."""
+        engine_used, text = self._recognize_audio(audio)
+        if not text:
+            return
+        # desactivado, solo se atiende "activar"
+        if not self.active and self._get_recognized_command(text) != 'activate':
+            return
+        self._show_recognition_system_message(engine_used, text)
+        self.command_queue.put((text, captured_end))
 
     def _recognize_audio(self, audio):
         engine = getattr(self, 'recognition_engine', 'auto')
@@ -1384,15 +1436,25 @@ class VoiceControlAssistant:
                 print('Vosk recognition error:', e)
                 return ''
 
+        vosk_ready = getattr(self, 'vosk_available', False) and self.vosk_model is not None
+
         def recognize_google():
-            try:
-                return self.recognizer.recognize_google(audio, language=self.language)
-            except Exception as e:
-                print('Google recognition error:', e)
-                return ''
+            """Google; si no hay red (o no responde a tiempo), Vosk, que es local."""
+            if not (vosk_ready and time.time() < self._google_down_until):
+                try:
+                    text = self.recognizer.recognize_google(audio, language=self.language)
+                    self._google_answered(True, vosk_ready)
+                    return ('google', text)
+                except sr.UnknownValueError:
+                    self._google_answered(True, vosk_ready)   # respondió: no entendió la frase
+                    return ('google', '')
+                except Exception as e:
+                    print('Google recognition error:', type(e).__name__, e)
+                    self._google_answered(False, vosk_ready)
+            return ('vosk', recognize_vosk()) if vosk_ready else ('google', '')
 
         if engine == 'vosk':
-            if getattr(self, 'vosk_available', False) and self.vosk_model is not None:
+            if vosk_ready:
                 text = recognize_vosk()
                 if text:
                     return ('vosk', text)
@@ -1402,15 +1464,27 @@ class VoiceControlAssistant:
             engine = 'google'
 
         if engine == 'google':
-            text = recognize_google()
-            return ('google', text if text else '')
+            return recognize_google()
 
         # auto behavior: prefer Vosk if available, then Google.
-        if getattr(self, 'vosk_available', False) and self.vosk_model is not None:
+        if vosk_ready:
             text = recognize_vosk()
             if text:
                 return ('vosk', text)
-        return ('google', recognize_google())
+        return recognize_google()
+
+    def _google_answered(self, ok, vosk_ready):
+        """Anota si hay conexión con Google y avisa solo cuando cambia."""
+        if ok:
+            if self._google_down_until:
+                self._google_down_until = 0
+                self.notify("Conexión recuperada: reconocimiento con Google")
+            return
+        first = not self._google_down_until
+        self._google_down_until = time.time() + self.GOOGLE_RETRY_SECONDS
+        if first:
+            self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
+                                                       else "no se puede reconocer la voz"))
 
     def _handle_command(self, text: str):
         # Remove leading 'comando' if present so matching ignores it
@@ -1767,12 +1841,19 @@ class VoiceControlAssistant:
             self.notify('No hay frase dictada para borrar')
             return False
         try:
-            last = self.last_phrases.pop()
+            last = self.last_phrases[-1]
             phrase_text = last.get('text', '') if isinstance(last, dict) else str(last)
             hwnd = last.get('hwnd') if isinstance(last, dict) else None
             if hwnd:
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-                time.sleep(0.05)
+                user32 = ctypes.windll.user32
+                if user32.GetForegroundWindow() != hwnd:
+                    user32.SetForegroundWindow(hwnd)
+                    time.sleep(0.05)
+                # Windows puede negar el cambio de ventana: borrar entonces destruiría texto de OTRA ventana
+                if user32.GetForegroundWindow() != hwnd:
+                    self.notify('No se borró: la ventana donde se dictó no está delante')
+                    return False
+            self.last_phrases.pop()
             pyautogui.press('backspace', presses=len(phrase_text) + 1, interval=0.01)
             self.notify('Última frase borrada')
             return True
@@ -2241,12 +2322,14 @@ class VoiceControlAssistant:
         try:
             # press and hold left button
             pyautogui.mouseDown(button='left')
+            self._mouse_held = True
             # do not clear mouse_direction; allow movement while held
             self.notify('Manteniendo pulsación', toast=False)
         except Exception as e:
             print('Error en _mouse_hold:', e)
 
     def _mouse_release_all_and_stop(self):
+        self._mouse_held = False
         try:
             # release common buttons
             try:
@@ -2268,6 +2351,7 @@ class VoiceControlAssistant:
             print('Error en _mouse_release_all_and_stop:', e)
 
     def _mouse_release_left(self):
+        self._mouse_held = False
         try:
             pyautogui.mouseUp(button='left')
             self.notify('Botón izquierdo soltado', toast=False)
@@ -3754,6 +3838,12 @@ class VoiceControlAssistant:
                             return False
                 except Exception:
                     continue
+            # sin ruta en patterns.txt: la guía de comandos que viene con el programa
+            guide = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DOCS', 'COMANDOS_x2.pdf')
+            if os.name == 'nt' and os.path.exists(guide):
+                os.startfile(guide)
+                self.notify('Ayuda abierta')
+                return True
             # no valid path found
             self.notify('No se encontró ruta de ayuda en patterns.txt')
             return False
