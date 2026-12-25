@@ -1753,6 +1753,7 @@ class VoiceControlAssistant:
             return
         # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
         if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
+            self._panel_last = (time.time(), stripped, 'done')
             return
         # While numbered button mode is active, a spoken number selects a
         # target and must not be interpreted as another global command.
