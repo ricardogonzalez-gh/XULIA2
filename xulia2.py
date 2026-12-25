@@ -36,13 +36,15 @@ except Exception:
             except Exception:
                 pass
 import traceback
+import unicodedata
 from collections import OrderedDict
-from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled,
+from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
 import tempfile
-from numbered_buttons import NumberedButtons, click_by_name, spoken_number
-from speech import Speaker, speech_enabled
+from numbered_buttons import NumberedButtons, spoken_number
+from click_by_name import click_by_name
+from speech import Speaker, speech_enabled, speech_volume
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -106,6 +108,7 @@ DEFAULT_PATTERNS = {
     "dictation_on": r"\b(modo dictado)\b",
     "dictation_off": r"\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b",
     "grid_show": r"\b(mostrar rejilla|mostrar grade|abrir rejilla|abrir grade)\b",
+    "grid_fine": r"\b(?:posici[oó]n|posi[cç][aã]o)\s+([1-9])\b",
     "grid_hide": r"\b(ocultar rejilla|fechar grade|cerrar rejilla|cerrar grade)\b",
     "buttons_show": r"\b(mostrar botones|mostrar bot[oó]nes|ense[nñ]ar botones|buttons show|show buttons)\b",
     "hide_help": r"\b(ocultar ayuda|cerrar ayuda|ocultar la ayuda|cerrar la ayuda)\b",
@@ -187,6 +190,36 @@ DEFAULT_PATTERNS = {
 
 
 
+_NUMBER_WORDS = {word: value for value, words in {
+    1: "uno un una um uma", 2: "dos dois duas", 3: "tres", 4: "cuatro quatro", 5: "cinco", 6: "seis", 7: "siete sete", 8: "ocho oito",
+    9: "nueve nove", 10: "diez dez", 11: "once onze", 12: "doce doze", 13: "trece treze", 14: "catorce catorze quatorze",
+    15: "quince quinze", 16: "dieciseis dezesseis dezasseis", 17: "diecisiete dezessete dezassete", 18: "dieciocho dezoito",
+    19: "diecinueve dezenove dezanove", 20: "veinte vinte", 21: "veintiuno veintiun", 22: "veintidos", 23: "veintitres", 24: "veinticuatro",
+    25: "veinticinco", 26: "veintiseis", 27: "veintisiete", 28: "veintiocho", 29: "veintinueve", 30: "treinta trinta",
+    40: "cuarenta quarenta", 50: "cincuenta cinquenta", 60: "sesenta sessenta", 70: "setenta", 80: "ochenta oitenta", 90: "noventa",
+    100: "cien ciento cem cento", 200: "doscientos duzentos", 300: "trescientos trezentos"}.items() for word in words.split()}
+
+
+def number_from_words(phrase):
+    """Número (1-399) si la frase ENTERA es un número en cifras o en palabras, en español o portugués; si no, None.
+
+    Vosk siempre devuelve palabras ("cuarenta y cinco") y Google a veces cifras ("45")."""
+    text = "".join(c for c in unicodedata.normalize("NFD", (phrase or "").lower()) if not unicodedata.combining(c))
+    words = text.split()
+    if len(words) == 1 and words[0].isdigit():
+        return int(words[0]) or None
+    total, limit = 0, 1000   # cada palabra tiene que ser menor que la anterior: centenas, decenas, unidades
+    for i, word in enumerate(words):
+        if word in ("y", "e") and 0 < i < len(words) - 1:
+            continue
+        value = _NUMBER_WORDS.get(word)
+        if value is None or value >= limit:
+            return None
+        total += value
+        limit = 100 if value >= 100 else 10 if value >= 20 and value % 10 == 0 else 1
+    return total or None
+
+
 class GridOverlay:
     """Rejilla numerada (20x15) con ajuste fino 3x3 dentro de la casilla elegida.
 
@@ -197,7 +230,7 @@ class GridOverlay:
 
     La ventana vive en el hilo de Tk de XULIA2 (por `_tk_queue`), no pide el foco y deja pasar el ratón.
     """
-    FINE_SECONDS = 8
+    FINE_SECONDS = 15   # incluye decir la posición, la pausa que cierra la frase y la espera del reconocedor
     IDLE_SECONDS = 30
     # sin foco, fuera de Alt+Tab y con el ratón "a través" (WS_EX_LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE)
     _NO_FOCUS_STYLE = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
@@ -214,6 +247,7 @@ class GridOverlay:
         self.window = None
         self.canvas = None
         self._timer = None
+        self._lock = threading.RLock()   # el temporizador cierra desde su propio hilo
 
     def configure_tk(self, tk_queue, tk_root_getter):
         self._queue = tk_queue
@@ -221,19 +255,21 @@ class GridOverlay:
 
     # --- API (cualquier hilo) ---
     def show(self, legend=""):
-        self.visible = True
-        self.selected = None
-        self._queue.put((self._show, (legend,), {}))
-        self._restart_timer(self.IDLE_SECONDS)
+        with self._lock:
+            self.visible = True
+            self.selected = None
+            self._queue.put((self._show, (legend,), {}))
+            self._restart_timer(self.IDLE_SECONDS)
 
     def hide(self):
-        self.visible = False
-        self.selected = None
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
-        if self._queue is not None:
-            self._queue.put((self._hide, (), {}))
+        with self._lock:
+            was_visible, self.visible = self.visible, False
+            self.selected = None
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if was_visible and self._queue is not None:
+                self._queue.put((self._hide, (), {}))
 
     def select(self, cell):
         """Resalta la casilla y dibuja su subrejilla 1-9."""
@@ -264,12 +300,16 @@ class GridOverlay:
     def _restart_timer(self, seconds):
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = threading.Timer(seconds, self._auto_close)
-        self._timer.daemon = True
-        self._timer.start()
+        self._timer = threading.Timer(seconds, lambda: self._auto_close(timer))
+        timer = self._timer
+        timer.daemon = True
+        timer.start()
 
-    def _auto_close(self):
-        self.hide()
+    def _auto_close(self, timer):
+        with self._lock:
+            if self._timer is not timer:
+                return   # venció justo cuando se volvió a usar la rejilla
+            self.hide()
         if self.on_auto_close:
             try:
                 self.on_auto_close()
@@ -308,17 +348,30 @@ class GridOverlay:
         for c in range(1, self.cols):
             x = int(width * c / self.cols)
             canvas.create_line(x, 0, x, height, fill="white", width=2)
+        # tamaños en píxeles (fuente negativa), proporcionales a la casilla: en puntos crecían con la escala de Windows
+        number_px = max(12, int(height / self.rows * 0.24))
         for r in range(self.rows):
             for c in range(self.cols):
                 canvas.create_text(int(width * c / self.cols) + 6, int(height * r / self.rows) + 4,
-                                   text=str(r * self.cols + c + 1), fill="white", font=("Arial", 11, "bold"), anchor="nw")
+                                   text=str(r * self.cols + c + 1), fill="white", font=("Arial", -number_px, "bold"), anchor="nw")
         if legend:
-            box = canvas.create_text(width // 2, 30, text=legend, fill="white", font=("Arial", 16, "bold"))
-            x0, y0, x1, y1 = canvas.bbox(box)
-            back = canvas.create_rectangle(x0 - 14, y0 - 6, x1 + 14, y1 + 6, fill="black", outline="white")
-            canvas.tag_lower(back, box)
+            self._draw_legend(legend, width, top=4 + int(number_px * 1.6), bottom=height // self.rows - 2)
         self.window.deiconify()
         self.window.lift()
+
+    def _draw_legend(self, legend, width, top, bottom):
+        """La leyenda, en el hueco de la primera fila que queda DEBAJO de sus números: no tapa ninguno."""
+        canvas = self.canvas
+        for size in range(max(10, int((bottom - top) * 0.62)), 8, -1):
+            box = canvas.create_text(width // 2, (top + bottom) // 2, text=legend, fill="white", font=("Arial", -size, "bold"))
+            x0, _, x1, _ = canvas.bbox(box)
+            if x1 - x0 <= width - 40:
+                break
+            canvas.delete(box)
+        else:
+            return
+        back = canvas.create_rectangle(x0 - 12, top, x1 + 12, bottom, fill="black", outline="white")
+        canvas.tag_lower(back, box)
 
     def _draw_selection(self, cell):
         if self.window is None or self.canvas is None or not self.visible:
@@ -333,12 +386,12 @@ class GridOverlay:
             y = top + (bottom - top) * i / 3
             canvas.create_line(x, top, x, bottom, fill="yellow", width=1, tags="sel")
             canvas.create_line(left, y, right, y, fill="yellow", width=1, tags="sel")
-        size = max(9, int(min(right - left, bottom - top) / 3 * 0.55))
+        size = max(11, int(min(right - left, bottom - top) / 3 * 0.8))
         for position in range(1, 10):
             sub_col, sub_row = (position - 1) % 3, (position - 1) // 3
             cx = left + (right - left) * (sub_col + 0.5) / 3
             cy = top + (bottom - top) * (sub_row + 0.5) / 3
-            canvas.create_text(cx, cy, text=str(position), fill="yellow", font=("Arial", size, "bold"), tags="sel")
+            canvas.create_text(cx, cy, text=str(position), fill="yellow", font=("Arial", -size, "bold"), tags="sel")
 
     def _hide(self):
         if self.window is not None:
@@ -347,9 +400,21 @@ class GridOverlay:
                 self.canvas.delete("all")
 
 
+# pyautogui se bloquea a propósito con el cursor en una esquina ("fail-safe", pensado para quien tiene
+# ratón y teclado). Aquí el cursor llega a las esquinas por voz ("ratón arriba", "ratón izquierda") y, una
+# vez allí, TODAS las teclas y movimientos fallaban, incluido el que lo sacaría de la esquina.
+pyautogui.FAILSAFE = False
+
+
 class VoiceControlAssistant:
     def __init__(self, idioma=None):
         self.recognizer = sr.Recognizer()
+        # Escucha: el hilo del micrófono deja aquí cada frase y otro hilo la reconoce
+        self._audio_queue = Queue()
+        self._mic_failed = False          # ya se avisó de que el micrófono no responde
+        self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
+        self._mouse_held = False          # "ratón mantener"
+        self._heard_at = 0                # instante en que terminó de decirse la frase que se está ejecutando
         self.toaster = ToastNotifier()
         self.grid = GridOverlay(rows=15, cols=20)
         self.button_mode = False
@@ -368,8 +433,7 @@ class VoiceControlAssistant:
         self.language = resolve_language(idioma)
         # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
         # [general] voz = no en %APPDATA%\Xulia2\config.ini o con XULIA2_VOZ=0.
-        self.speaker = Speaker(lambda: self.language, enabled=speech_enabled(),
-                               volume=int(os.environ.get('XULIA2_VOZ_VOLUMEN', '100')), log=print)
+        self.speaker = Speaker(lambda: self.language, enabled=speech_enabled(), volume=speech_volume(), log=print)
         # Prefer Vosk by default if you have local Vosk models under ./models
         # Change to 'sphinx' or 'google' if you prefer those engines.
         self.recognition_engine = "vosk"  # auto, vosk, google or sphinx
@@ -401,7 +465,7 @@ class VoiceControlAssistant:
             'comillas','comillassimples','mas','menos','asterisco','dolar','abrirparentesis','cerrarparentesis','abrirllave','cerrarllave',
             'abrircorchete','cerrarcorchete','subrayado','subrrayado','barrainvertida','barra','arroba','porcentaje','sostenido','euro','mayorque','menorque','iguala','ampersan',
             'abrirexclamacion','cerrarexclamacion','abririnterrogacion','cerrarinterrogacion','barravertical','cerilla','primero','primera','angulo',
-            'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','grave','circunflejo','dieresis'
+            'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis'
         ])
         self.command_queue = Queue()
         self.icon = None
@@ -410,7 +474,8 @@ class VoiceControlAssistant:
         self._tk_queue = Queue()
         # Modo botones numerados: la ventana de números vive en el hilo de Tk (por _tk_queue).
         self.numbered_buttons = NumberedButtons(self._tk_queue, lambda: self._tk_root,
-                                                on_auto_hide=self._on_buttons_auto_hide, log=print)
+                                                on_auto_hide=self._on_buttons_auto_hide, log=print,
+                                                on_page_loaded=self._on_buttons_page_loaded)
         self.grid.configure_tk(self._tk_queue, lambda: self._tk_root)
         self.grid.on_auto_close = lambda: self.notify("Rejilla cerrada por inactividad", toast=False)
         self._tk_thread = None
@@ -852,7 +917,7 @@ class VoiceControlAssistant:
 
         # Map simple spelling words to characters
         spell_map = {
-            'alicante':'a','bilbao':'b','cadiz':'c','dinamarca':'d','españa':'e','francia':'f','gerona':'g','huelva':'h','italia':'i','jaen':'j',
+            'alicante':'a','bilbao':'b','cadiz':'c','dinamarca':'d','españa':'e','espana':'e','francia':'f','gerona':'g','huelva':'h','italia':'i','jaen':'j',
             'kilo':'k','llamar':'l','madrid':'m','navarra':'n','oviedo':'o','portugal':'p','queso':'q','roma':'r','sevilla':'s','toledo':'t','unico':'u',
             'valencia':'v','uvedoble':'w','equis':'x','yugoslavia':'y','zaragoza':'z','nono':'ñ','espacio':' ',
         }
@@ -911,6 +976,7 @@ class VoiceControlAssistant:
         self._command_handlers['acento'] = lambda m, t, n: (setattr(self, 'pending_accent', 'acento') or self._update_tray_icon() or self.notify('Modo acento activado (agudo)') or True)
         self._command_handlers['grave'] = lambda m, t, n: (setattr(self, 'pending_accent', 'grave') or self._update_tray_icon() or self.notify('Modo acento activado (grave)') or True)
         self._command_handlers['circunflejo'] = lambda m, t, n: (setattr(self, 'pending_accent', 'circunflejo') or self._update_tray_icon() or self.notify('Modo acento activado (circunflejo)') or True)
+        self._command_handlers['acentotilde'] = lambda m, t, n: (setattr(self, 'pending_accent', 'tilde') or self._update_tray_icon() or self.notify('Modo acento activado (tilde)') or True)
         self._command_handlers['dieresis'] = lambda m, t, n: (setattr(self, 'pending_accent', 'dieresis') or self._update_tray_icon() or self.notify('Modo acento activado (diéresis)') or True)
 
         self._repeatable_command_keys = {
@@ -979,6 +1045,8 @@ class VoiceControlAssistant:
         chips = []
         if getattr(self, '_pending_repeat', None):
             chips.append(("×%d" % self._pending_repeat, True, PANEL_AMARILLO))
+        if getattr(self, 'mouse_direction', None):
+            chips.append((texts_for(self.language)['mouse'], True, PANEL_AMARILLO))
         for flag, label in (('_ctrl_down', 'Ctrl'), ('_alt_down', 'Alt'), ('_altgr_down', 'AltGr')):
             if getattr(self, flag, False):
                 chips.append((label, True, PANEL_AMARILLO))
@@ -1102,6 +1170,8 @@ class VoiceControlAssistant:
         if pending and repeat_count == 1 and key not in self._repeatable_command_keys:
             self.notify('El siguiente comando no admite repetición', toast=False)
 
+        if key in self._CLOSES_GRID and self.grid.visible:
+            self.grid.hide()   # otro modo: los números que se digan ya no son casillas
         handled = False
         for _ in range(repeat_count):
             handled = handler(match, text, normalized)
@@ -1149,6 +1219,11 @@ class VoiceControlAssistant:
         try:
             display = (text or "")[:50]
             eng = (engine or "unknown")
+            if getattr(self, 'dictation_mode', False):
+                # lo dictado es texto privado: ni en el aviso (que Windows guarda en su centro de
+                # notificaciones) ni en la consola
+                print(f"Xulia2: [{eng}] dictado, {len(text or '')} caracteres")
+                return
             cmd = self._get_recognized_command(text)
             cmd_text = cmd if cmd else "no reconocido"
             msg = f"[{eng}] {display}\ncomando: {cmd_text}"
@@ -1158,9 +1233,11 @@ class VoiceControlAssistant:
             print("Error mostrando mensaje de sistema:", e)
 
     def start(self):
-        recognizer_thread = threading.Thread(target=self._listen_loop, daemon=True)
+        listen_thread = threading.Thread(target=self._listen_loop, daemon=True)
+        recognizer_thread = threading.Thread(target=self._recognize_loop, daemon=True)
         processor_thread = threading.Thread(target=self._process_commands, daemon=True)
         mouse_thread = threading.Thread(target=self._mouse_move_loop, daemon=True)
+        listen_thread.start()
         recognizer_thread.start()
         processor_thread.start()
         mouse_thread.start()
@@ -1209,18 +1286,16 @@ class VoiceControlAssistant:
                         y = min(screen_height - 1, y + d)
                     pyautogui.moveTo(x, y)
                 except Exception as e:
-                    msg = f"Excepción al obtener rectángulo del control: {e}"
-                    print(msg)
-                    traceback.print_exc()
-                    try:
-                        self.notify(msg)
-                    except Exception:
-                        pass
+                    # sin parar aquí, el mismo error se repetiría en cada vuelta (cada 15 ms)
+                    self.mouse_direction = None
+                    print(f"Error al mover el ratón: {e}")
+                    self.notify("El ratón se detuvo: Windows no permitió moverlo")
             time.sleep(delay)
 
     def stop(self):
         self.running = False
         self.active = False
+        self._release_inputs()
         self.speaker.stop()
         self.grid.hide()
         self.button_mode = False
@@ -1231,6 +1306,27 @@ class VoiceControlAssistant:
             except Exception:
                 pass
         sys.exit(0)
+
+    def _release_inputs(self):
+        """Suelta las teclas y botones que un comando dejó pulsados y detiene el ratón.
+
+        Al desactivar o salir ya no hay voz que los suelte: un Control o un Shift pulsado deja el teclado
+        inservible para cualquiera (y para el siguiente programa que controle el equipo).
+        """
+        self.mouse_direction = None
+        for flag, key in (('_ctrl_down', 'ctrl'), ('_alt_down', 'alt'), ('_shift_down', 'shift'), ('_single_shift', 'shift')):
+            if getattr(self, flag, False):
+                try:
+                    pyautogui.keyUp(key)
+                except Exception as exc:
+                    print(f"No se pudo soltar {key}: {exc}")
+                setattr(self, flag, False)
+                if flag == '_single_shift':
+                    self._shift_locked = False
+        if getattr(self, '_altgr_down', False):
+            self._release_altgr()
+        if getattr(self, '_mouse_held', False):
+            self._mouse_release_left()
 
     def _say(self, event):
         """Habla un aviso (no bloquea). Un fallo de la voz nunca puede afectar a lo que se está haciendo."""
@@ -1251,6 +1347,7 @@ class VoiceControlAssistant:
 
     def deactivate(self):
         self.active = False
+        self._release_inputs()
         self.notify("Asistente desactivado")
         self._say('deactivated')
         try:
@@ -1260,6 +1357,7 @@ class VoiceControlAssistant:
 
     def pause_temporarily(self, seconds=30):
         self.active = False
+        self._release_inputs()
         self.silenced_until = time.time() + seconds
         self.notify(f"Asistente desactivado temporalmente {seconds}s")
         self._say('paused')
@@ -1271,106 +1369,118 @@ class VoiceControlAssistant:
     def _process_commands(self):
         while self.running:
             try:
-                text = self.command_queue.get(timeout=0.5)
+                text, self._heard_at = self.command_queue.get(timeout=0.5)
             except Exception:
                 continue
-            self._handle_command(text)
+            try:
+                self._handle_command(text)
+            except Exception as exc:
+                # si este hilo muere, el programa sigue oyendo pero no vuelve a obedecer
+                print(f"Error al ejecutar el comando: {exc}")
+                traceback.print_exc()
+
+    # --- Escucha ---
+    # Dos hilos: uno solo lee el micrófono y otro reconoce. En un mismo hilo, mientras se esperaba la
+    # respuesta de Google nadie leía el micrófono y se perdía el comienzo de la frase siguiente.
+    MIC_RETRY_SECONDS = (2, 5, 10)   # esperas entre intentos de abrir el micrófono
+    GOOGLE_TIMEOUT = 6               # sin límite, una conexión colgada dejaba el programa sordo
+    GOOGLE_RETRY_SECONDS = 30        # tras un fallo de red, tiempo usando Vosk antes de volver a probar
 
     def _listen_loop(self):
-        # Keep the microphone open and listening, but when the assistant is
-        # inactive only accept the 'activate' command. This preserves device
-        # detection while preventing other commands from being handled.
-        try:
-            if self.mic_index is not None:
-                mic = sr.Microphone(device_index=self.mic_index)
-            else:
-                mic = sr.Microphone()
-        except Exception as exc:
-            print("Error al abrir el micrófono:", exc)
-            self.notify("Error de micrófono")
-            self._say('mic_error')
-            return
-
-        with mic as source:
-            # Calibration and recognizer tuning
+        """Mantiene el micrófono abierto; si falla o se desconecta, lo vuelve a abrir."""
+        attempt = 0
+        while self.running:
+            started = time.time()
             try:
-                # Longer calibration so ambient-noise adapts better
-                # and to avoid chopping words at the start of speech.
+                self._capture_from_microphone()
+            except Exception as exc:
+                print("Error de micrófono:", exc)
+            if not self.running:
+                return
+            if time.time() - started > 60:
+                attempt = 0   # funcionó un buen rato: es un fallo nuevo
+            if not self._mic_failed:
+                self._mic_failed = True
+                self.notify("Error de micrófono: se reintenta solo")
+                self._say('mic_error')
+            time.sleep(self.MIC_RETRY_SECONDS[min(attempt, len(self.MIC_RETRY_SECONDS) - 1)])
+            attempt += 1
+
+    def _tune_recognizer(self):
+        """Umbrales de la detección de frases."""
+        self.recognizer.dynamic_energy_threshold = True
+        self.recognizer.energy_threshold = 150
+        # silencio que termina la frase: con menos se cortan las frases con pausas cortas
+        self.recognizer.pause_threshold = 0.9
+        self.recognizer.non_speaking_duration = 0.9
+        # Mínimo de voz para aceptar una frase; lo más corto se DESCARTA sin reconocerlo. Con 0,5 s se perdían
+        # "enter", "tab", "copiar", "dos"... Con 0,15 s pasan y los golpes (clics, teclas) siguen fuera.
+        self.recognizer.phrase_threshold = 0.15
+        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
+
+    def _open_microphone(self):
+        if self.mic_index is not None:
+            return sr.Microphone(device_index=self.mic_index)
+        return sr.Microphone()
+
+    def _capture_from_microphone(self):
+        """Lee frases del micrófono y las deja en `_audio_queue`. Sale con una excepción si el micrófono falla."""
+        source = self._open_microphone().__enter__()
+        # SpeechRecognition no avisa si no pudo abrir el dispositivo: deja `stream` en None
+        if source.stream is None:
+            raise OSError("no se pudo abrir el micrófono")
+        try:
+            try:
                 self.recognizer.adjust_for_ambient_noise(source, duration=1.2)
+            except OSError:
+                raise
             except Exception as exc:
                 print("No se pudo ajustar ruido ambiente:", exc)
-            try:
-                self.recognizer.dynamic_energy_threshold = True
-                self.recognizer.energy_threshold = 150
-            except Exception:
-                pass
-            # Tune pause/phrase thresholds to help capture very short words.
-            # Lower the phrase_threshold so one-word utterances are accepted,
-            # and reduce non-speaking durations so the recognizer doesn't
-            # require long continuous speech to start/stop.
-            # Increase pause thresholds so short pauses inside words/phrases
-            # are less likely to be interpreted as end-of-utterance.
-            self.recognizer.pause_threshold = 0.9
-            if hasattr(self.recognizer, "non_speaking_duration"):
-                self.recognizer.non_speaking_duration = 0.9
-            if hasattr(self.recognizer, "phrase_threshold"):
-                # Accept very short utterances (e.g. single words shorter than 0.6s)
-                try:
-                    # Increase phrase threshold to reduce segmentation
-                    # inside words/phrases.
-                    self.recognizer.phrase_threshold = 0.5
-                except Exception:
-                    pass
-            self.notify("Xulia2 listo para escuchar")
-
+            self._tune_recognizer()
+            self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
+            self._mic_failed = False
             while self.running:
-                # Respect temporary silence period
+                # en pausa no se escucha: ni se graba ni se envía nada a reconocer
                 if not self.active and time.time() < self.silenced_until:
                     time.sleep(0.5)
                     continue
                 try:
-                    # Use a short phrase_time_limit so single-word utterances
-                    # are captured even if silence boundaries are imperfect.
-                    # Remove phrase_time_limit to rely on silence thresholds
-                    # for end-of-utterance detection; this prevents forced
-                    # truncation that can cut words in the middle.
                     audio = self.recognizer.listen(source, timeout=6)
                 except sr.WaitTimeoutError:
                     continue
-                except Exception as exc:
-                    print("Error en listen:", exc)
-                    traceback.print_exc()
-                    continue
+                self._audio_queue.put((audio, time.time()))
+        finally:
+            try:
+                source.__exit__(None, None, None)
+            except Exception:
+                pass
 
-                # lo que se captó mientras hablaba la voz de respuesta (o su cola) es la propia voz
-                try:
-                    captured_end = time.time()
-                    captured = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
-                    if self.speaker.overlaps(captured_end - captured, captured_end):
-                        continue
-                except Exception:
-                    pass
+    def _recognize_loop(self):
+        while self.running:
+            try:
+                audio, captured_end = self._audio_queue.get(timeout=0.5)
+            except Empty:
+                continue
+            try:
+                self._process_audio(audio, captured_end)
+            except Exception as exc:
+                print("Error al reconocer:", exc)
+                traceback.print_exc()
 
-                engine_used, text = self._recognize_audio(audio)
-                if not text:
-                    continue
-
-                # If inactive, only allow the 'activate' command through
-                if not self.active:
-                    try:
-                        cmd = self._get_recognized_command(text)
-                        if cmd == 'activate':
-                            self._show_recognition_system_message(engine_used, text)
-                            self.command_queue.put(text)
-                        else:
-                            # ignore other commands while inactive
-                            continue
-                    except Exception:
-                        continue
-
-                else:
-                    self._show_recognition_system_message(engine_used, text)
-                    self.command_queue.put(text)
+    def _process_audio(self, audio, captured_end):
+        """Reconoce una frase y la pasa al hilo de comandos, con el instante en que se dijo."""
+        # quita del audio la voz de respuesta que el micrófono haya oído
+        audio = self.speaker.without_own_voice(audio, captured_end)
+        if audio is None:
+            return
+        engine_used, text = self._recognize_audio(audio)
+        if not text:
+            return
+        # desactivado, solo se atiende "activar"
+        if not self.active and self._get_recognized_command(text) != 'activate':
+            return
+        self._show_recognition_system_message(engine_used, text)
+        self.command_queue.put((text, captured_end))
 
     def _recognize_audio(self, audio):
         engine = getattr(self, 'recognition_engine', 'auto')
@@ -1392,15 +1502,25 @@ class VoiceControlAssistant:
                 print('Vosk recognition error:', e)
                 return ''
 
+        vosk_ready = getattr(self, 'vosk_available', False) and self.vosk_model is not None
+
         def recognize_google():
-            try:
-                return self.recognizer.recognize_google(audio, language=self.language)
-            except Exception as e:
-                print('Google recognition error:', e)
-                return ''
+            """Google; si no hay red (o no responde a tiempo), Vosk, que es local."""
+            if not (vosk_ready and time.time() < self._google_down_until):
+                try:
+                    text = self.recognizer.recognize_google(audio, language=self.language)
+                    self._google_answered(True, vosk_ready)
+                    return ('google', text)
+                except sr.UnknownValueError:
+                    self._google_answered(True, vosk_ready)   # respondió: no entendió la frase
+                    return ('google', '')
+                except Exception as e:
+                    print('Google recognition error:', type(e).__name__, e)
+                    self._google_answered(False, vosk_ready)
+            return ('vosk', recognize_vosk()) if vosk_ready else ('google', '')
 
         if engine == 'vosk':
-            if getattr(self, 'vosk_available', False) and self.vosk_model is not None:
+            if vosk_ready:
                 text = recognize_vosk()
                 if text:
                     return ('vosk', text)
@@ -1410,15 +1530,27 @@ class VoiceControlAssistant:
             engine = 'google'
 
         if engine == 'google':
-            text = recognize_google()
-            return ('google', text if text else '')
+            return recognize_google()
 
         # auto behavior: prefer Vosk if available, then Google.
-        if getattr(self, 'vosk_available', False) and self.vosk_model is not None:
+        if vosk_ready:
             text = recognize_vosk()
             if text:
                 return ('vosk', text)
-        return ('google', recognize_google())
+        return recognize_google()
+
+    def _google_answered(self, ok, vosk_ready):
+        """Anota si hay conexión con Google y avisa solo cuando cambia."""
+        if ok:
+            if self._google_down_until:
+                self._google_down_until = 0
+                self.notify("Conexión recuperada: reconocimiento con Google")
+            return
+        first = not self._google_down_until
+        self._google_down_until = time.time() + self.GOOGLE_RETRY_SECONDS
+        if first:
+            self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
+                                                       else "no se puede reconocer la voz"))
 
     def _handle_command(self, text: str):
         # Remove leading 'comando' if present so matching ignores it
@@ -1441,11 +1573,13 @@ class VoiceControlAssistant:
                 pass
             return
         # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
-        if self.grid.visible and self._handle_grid_mode(text, stripped):
+        if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
+            self._panel_last = (time.time(), stripped, 'done')
             return
         # Con el modo botones activo, un número hablado hace clic en ese elemento; "cancelar" sale; otro
         # comando reconocido sale del modo y se ejecuta (la frase sigue su camino normal).
         if getattr(self, 'button_mode', False):
+            self._panel_last = (time.time(), stripped, 'done')   # _handle_buttons_mode lo corrige si no se pudo
             if self._handle_buttons_mode(text, stripped):
                 return
         # If dictation mode is active, only allow certain commands while dictating.
@@ -1499,11 +1633,13 @@ class VoiceControlAssistant:
                             except Exception:
                                 matched_text = ''
                             print(f"Comando reconocido (deletrear): key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, 'done')
+                            self._panel_last = (time.time(), text, None)
                             handled = self._dispatch_command_handler(key, handler, match, stripped_spell, normalized_spell)
                             if handled:
+                                self._panel_last = (time.time(), text, 'done')
                                 return
                         except Exception as e:
+                            self._panel_last = (time.time(), text, 'failed')
                             print(f"Error handling spell command '{key}': {e}")
                             traceback.print_exc()
                             return
@@ -1529,10 +1665,11 @@ class VoiceControlAssistant:
                             except Exception:
                                 matched_text = ''
                             print(f"Comando reconocido: key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, 'done')
+                            self._panel_last = (time.time(), text, None)
                             # Pass the stripped text to handlers so they receive the command without the word 'comando'
                             handled = self._dispatch_command_handler(key, handler, match, stripped, normalized)
                             if handled:
+                                self._panel_last = (time.time(), text, 'done')
                                 # If a single-use shift was active, release it after handling the next command
                                 try:
                                     if getattr(self, '_single_shift', False) and key != 'una_mayuscula':
@@ -1544,6 +1681,7 @@ class VoiceControlAssistant:
                                     pass
                                 return
                         except Exception as e:
+                            self._panel_last = (time.time(), text, 'failed')
                             print(f"Error handling command '{key}': {e}")
                             traceback.print_exc()
                             return
@@ -1679,7 +1817,7 @@ class VoiceControlAssistant:
     def _apply_accent(self, ch: str, accent: str) -> str:
         """Return the character `ch` modified by the given accent type if applicable.
 
-        `accent` is one of: 'acento' (acute), 'grave', 'circunflejo', 'dieresis'.
+        `accent` is one of: 'acento' (acute), 'grave', 'circunflejo', 'dieresis', 'tilde'.
         If no accented variant exists, returns the original `ch`.
         """
         if not ch or len(ch) != 1:
@@ -1690,6 +1828,7 @@ class VoiceControlAssistant:
             'grave': {'a':'à','e':'è','i':'ì','o':'ò','u':'ù'},
             'circunflejo': {'a':'â','e':'ê','i':'î','o':'ô','u':'û'},
             'dieresis': {'a':'ä','e':'ë','i':'ï','o':'ö','u':'ü'},
+            'tilde': {'a':'ã','o':'õ','n':'ñ'},
         }
         table = mapping.get(accent, {})
         accented = table.get(lower)
@@ -1775,12 +1914,19 @@ class VoiceControlAssistant:
             self.notify('No hay frase dictada para borrar')
             return False
         try:
-            last = self.last_phrases.pop()
+            last = self.last_phrases[-1]
             phrase_text = last.get('text', '') if isinstance(last, dict) else str(last)
             hwnd = last.get('hwnd') if isinstance(last, dict) else None
             if hwnd:
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-                time.sleep(0.05)
+                user32 = ctypes.windll.user32
+                if user32.GetForegroundWindow() != hwnd:
+                    user32.SetForegroundWindow(hwnd)
+                    time.sleep(0.05)
+                # Windows puede negar el cambio de ventana: borrar entonces destruiría texto de OTRA ventana
+                if user32.GetForegroundWindow() != hwnd:
+                    self.notify('No se borró: la ventana donde se dictó no está delante')
+                    return False
+            self.last_phrases.pop()
             pyautogui.press('backspace', presses=len(phrase_text) + 1, interval=0.01)
             self.notify('Última frase borrada')
             return True
@@ -1879,7 +2025,9 @@ class VoiceControlAssistant:
                     pass
 
     # --- Rejilla: casilla -> posición 1-9 dentro de ella (ver GridOverlay) ---
-    _GRID_CANCEL = re.compile(r"\b(cancelar|volver|voltar)\b", re.I)
+    _GRID_CANCEL = re.compile(r"\s*(cancelar|volver|voltar)\s*", re.I)
+    _GRID_NUMBER = re.compile(r"\s*(?:(?P<cell>casilla|celda|c[ée]lula)|(?P<fine>posici[oó]n|posi[cç][aã]o)|n[úu]mero)?\s*(?P<number>.+?)\s*", re.I)
+    _CLOSES_GRID = {"dictation_on", "modo_deletrear", "buttons_show", "deactivate", "pause"}
 
     def _grid_legend(self):
         if (self.language or "").lower().startswith("pt"):
@@ -1917,10 +2065,9 @@ class VoiceControlAssistant:
 
     def _handle_grid_fine(self, match, text, normalized):
         """"posición 7": afina dentro de la casilla elegida y cierra la rejilla."""
-        try:
-            position = int(match.group(1))
-        except Exception:
-            return False
+        return self._move_to_grid_position(int(match.group(1)))
+
+    def _move_to_grid_position(self, position):
         if not 1 <= position <= 9:
             self.notify("La posición va de 1 a 9")
             return True
@@ -1939,23 +2086,16 @@ class VoiceControlAssistant:
     def _handle_grid_mode(self, text, stripped):
         """Con la rejilla abierta: "cancelar" la cierra; un número solo elige casilla (1-300) o, si ya hay una
         elegida, posición (1-9). True si la frase quedó consumida; False para que siga su camino normal."""
-        if self._GRID_CANCEL.search(stripped):
+        if self._GRID_CANCEL.fullmatch(stripped or ""):
             self.grid.hide()
             self.notify("Rejilla cerrada")
             return True
-        match = re.fullmatch(r"\s*(?:n[úu]mero\s+)?(\d{1,3})\s*", stripped or "")
-        number = int(match.group(1)) if match else self._parse_spoken_number((stripped or "").strip())
+        match = self._GRID_NUMBER.fullmatch(stripped or "")
+        number = number_from_words(match.group("number")) if match else None
         if not number:
             return False
-        cell = self.grid.selected
-        if cell and 1 <= number <= 9:
-            x, y = self.grid.sub_center(cell, number)
-            try:
-                pyautogui.moveTo(x, y, duration=0.15)
-            finally:
-                self.grid.hide()
-            self.notify(f"Cursor en la posición {number} de la casilla {cell}", toast=False)
-            return True
+        if match.group("fine") or (self.grid.selected and number <= 9 and not match.group("cell")):
+            return self._move_to_grid_position(number)
         return self._click_grid_cell(number)
 
     def _set_mouse_speed(self, level: int):
@@ -2318,12 +2458,14 @@ class VoiceControlAssistant:
         try:
             # press and hold left button
             pyautogui.mouseDown(button='left')
+            self._mouse_held = True
             # do not clear mouse_direction; allow movement while held
             self.notify('Manteniendo pulsación', toast=False)
         except Exception as e:
             print('Error en _mouse_hold:', e)
 
     def _mouse_release_all_and_stop(self):
+        self._mouse_held = False
         try:
             # release common buttons
             try:
@@ -2345,6 +2487,7 @@ class VoiceControlAssistant:
             print('Error en _mouse_release_all_and_stop:', e)
 
     def _mouse_release_left(self):
+        self._mouse_held = False
         try:
             pyautogui.mouseUp(button='left')
             self.notify('Botón izquierdo soltado', toast=False)
@@ -2788,7 +2931,7 @@ class VoiceControlAssistant:
     #   - el número HACE CLIC (antes solo movía el ratón);
     #   - el modo es CONTINUO: tras el clic se renumera, porque la pantalla acaba de cambiar;
     #   - "cancelar" sale, y cualquier otro comando reconocido sale del modo y se ejecuta.
-    _BUTTONS_CANCEL = re.compile(r"\b(cancelar|volver|voltar)\b", re.I)
+    _BUTTONS_CANCEL = re.compile(r"\s*(cancelar|volver|voltar)\s*", re.I)
 
     def _handle_buttons_show(self, match, text, normalized):
         """"mostrar botones": numera los elementos clicables de la ventana activa y entra en el modo."""
@@ -2817,6 +2960,11 @@ class VoiceControlAssistant:
         self.button_mode = False
         self.notify("Los números se ocultaron por inactividad")
 
+    def _on_buttons_page_loaded(self, came):
+        """La página que aún cargaba al renumerar llegó (los números ya están puestos) o no llegó."""
+        if not came:
+            self.notify("La página no cargó: di «botones» para numerar otra vez")
+
     def _handle_buttons_mode(self, text, stripped):
         """Procesa una frase con el modo botones activo.
 
@@ -2830,7 +2978,7 @@ class VoiceControlAssistant:
         if show_pattern and show_pattern.search(stripped):
             self._handle_buttons_show(None, stripped, stripped.lower())
             return True
-        if self._BUTTONS_CANCEL.search(stripped):
+        if self._BUTTONS_CANCEL.fullmatch(stripped):
             self._buttons_exit()
             self.notify("Botones cerrados")
             return True
@@ -2848,28 +2996,31 @@ class VoiceControlAssistant:
             if key and self._command_handlers.get(key):
                 self._buttons_exit()
                 return False
+            self._panel_last = (time.time(), stripped, 'refused')
             self.notify("Di un número o «cancelar»", toast=False)
             return True
-        if self.numbered_buttons.click(number):
-            self._buttons_renumber()
+        # _heard_at es cuando acabó la captura, que incluye el silencio final
+        said_at = self._heard_at - self.recognizer.pause_threshold
+        if self.numbered_buttons.click(number, said_at):
+            self._buttons_renumber(self.numbered_buttons.renew_after_click)
+        elif self.numbered_buttons.window_changed:
+            self.notify(self.numbered_buttons.reason)
+            self._buttons_renumber(self.numbered_buttons.show)
         else:
+            self._panel_last = (time.time(), stripped, 'refused')
             self.notify(self.numbered_buttons.reason or f"No pude hacer clic en {number}")
         return True
 
-    def _buttons_renumber(self):
-        """Tras un clic la pantalla cambió: se vuelve a numerar y se sigue esperando el siguiente.
-
-        Una aplicación web puede tardar en reconstruir su árbol de accesibilidad (WhatsApp, Chrome):
-        por eso hasta 3 intentos (0,4 s, luego 0,6 s) antes de rendirse.
-        """
-        count = 0
-        for attempt in range(1, 4):
-            time.sleep(0.4 if attempt == 1 else 0.6)
-            count = self.numbered_buttons.show()
-            print(f"Botones: renumerado tras el clic, intento {attempt}, n={count}"
-                  + ("" if count else f", motivo={self.numbered_buttons.reason}"))
-            if count:
-                return
+    def _buttons_renumber(self, number_again):
+        """La pantalla cambió: se vuelve a numerar y se sigue esperando el siguiente número. Lo que llegue más
+        tarde (una página o un chat que se completa) lo añade NumberedButtons solo."""
+        count = number_again()
+        print(f"Botones: renumerado, n={count}" + ("" if count else f", motivo={self.numbered_buttons.reason}"))
+        if count:
+            self.button_mode = True   # por si el apagado automático llegó a la vez que el número
+            if self.numbered_buttons.page_loading:
+                self.notify("La página todavía está cargando: los números vienen enseguida", toast=False)
+            return
         # la ventana cambió y ya no hay nada clicable: no dejar al usuario preso en el modo
         self._buttons_exit()
         self.notify("Sin botones en esta pantalla: volví al modo comando")
@@ -2899,30 +3050,34 @@ class VoiceControlAssistant:
     # --- Clic por nombre: "botón guardar", "clicar em salvar", "opción menú archivo" ---
     # Busca en la ventana activa un elemento clicable con ese nombre (sin mayúsculas ni acentos) y hace
     # clic SOLO si hay uno. Antes estos comandos solo movían el ratón hasta el botón.
-    _CLICK_WORDS = re.compile(r"\b(bot[oó]n|bot[oõ]es|bot[aã]o|clicar|clic|clique|pulsar|press|sobre|hacer|fazer|"
-                              r"opci[oó]n|op[cç][aã]o|men[uú])\b", re.I)
+    _CLICK_WORDS = re.compile(r"^(?:bot[oó]n(?:es)?|bot[oõ]es|bot[aã]o|clicar|clic|clique|pulsar|press|sobre|hacer|fazer|"
+                              r"opci[oó]n|op[cç][aã]o|men[uú]|en|em|no|na|el|la|o|a|do|da|de)\s+(?=\S)", re.I)
 
     def _name_to_click(self, phrase):
-        """Quita las palabras de mando y las preposiciones del principio: "clicar em salvar" -> "salvar"."""
-        words = self._CLICK_WORDS.sub(" ", phrase or "").strip()
-        while True:
-            shorter = re.sub(r"^(?:en|em|no|na|el|la|o|a|do|da|de)\s+", "", words, flags=re.I)
-            if shorter == words:
-                return words.strip()
-            words = shorter
+        """Quita las palabras de mando del principio: "clicar em salvar" -> "salvar". La última palabra se queda
+        siempre: en "botón menú" el nombre es "menú"."""
+        words = (phrase or "").strip()
+        while self._CLICK_WORDS.match(words):
+            words = self._CLICK_WORDS.sub("", words, count=1)
+        return words
 
     def _click_by_name(self, name):
         name = self._name_to_click(name)
-        if not name:
-            self.notify("No se detectó nombre de botón")
+        if re.fullmatch(r"(?:clicar|clic|clique)?", name, re.I):   # sin nombre: donde está el puntero, como en la 1.5
+            if name:
+                pyautogui.click()
+            else:
+                self.notify("No se detectó nombre de botón")
             return True
         status, detail = click_by_name(name)
         if status == "clicked":
-            self.notify(f"Clic en «{detail}»", toast=False)
+            self.notify(f"Clic en «{name}»", toast=False)
         elif status == "none":
             self.notify(f"No encontré «{name}» en esta ventana")
         elif status == "ambiguous":
-            self.notify(f"Hay {len(detail)} elementos llamados «{name}»: di «botones» y elige por número")
+            self.notify(f"Hay {detail} elementos llamados «{name}»: di «botones» y elige por número")
+        elif status == "incomplete":
+            self.notify(f"La ventana es muy grande para buscar «{name}» con seguridad: di «botones» y elige por número")
         else:
             self.notify(f"No pude hacer clic en «{name}»: {detail}")
         return True
@@ -3132,6 +3287,7 @@ class VoiceControlAssistant:
                 'veinticuatro': 24, 'veinticinco': 25, 'veintiseis': 26, 'veintiséis': 26,
                 'veintisiete': 27, 'veintiocho': 28, 'veintinueve': 29, 'treinta': 30
             }
+            words.update(NUMEROS_PT)
             if t.isdigit():
                 try:
                     n = int(t)
@@ -3686,6 +3842,12 @@ class VoiceControlAssistant:
                             return False
                 except Exception:
                     continue
+            # sin ruta en patterns.txt: la guía de comandos que viene con el programa
+            guide = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DOCS', 'COMANDOS_x2.pdf')
+            if os.name == 'nt' and os.path.exists(guide):
+                os.startfile(guide)
+                self.notify('Ayuda abierta')
+                return True
             # no valid path found
             self.notify('No se encontró ruta de ayuda en patterns.txt')
             return False

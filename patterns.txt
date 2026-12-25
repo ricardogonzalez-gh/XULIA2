@@ -22,8 +22,10 @@ hide_help=\b(ocultar ayuda|cerrar ayuda|ocultar la ayuda|cerrar la ayuda)\b
 help=\b(ayuda|comandos|lista de comandos|ajuda|mostrar ayuda)\b
 correct_last=\b(corregir( la)? última frase|corrigir( a)? última frase|borrar( la)? última frase|eliminar( la)? última frase)\b
 correct_word=\b(?:corregir\s+palabra|corrigir\s+palavra)\s+(\d{1,2}|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|dieciséis|diecisiete|dieciocho|diecinueve|veinte|veintiuno|veintidos|veintidós|veintitres|veintitrés|veinticuatro|veinticinco|veintiseis|veintiséis|veintisiete|veintiocho|veintinueve|treinta)\b
-click_button=\b(bot[oó]n|bot[oó]es|clicar)\b
-ribbon=\b(cinta|aba|guía|guia|ribbon)\b
+raton_pulsar_derecho=\b(rat[oó]n\s+pulsar\s+(derecho|bot[oó]n\s+derecho)|clique dereito)\b
+raton_pulsar_izquierdo=\brat[oó]n\s+pulsar\s+(izquierdo|bot[oó]n\s+izquierdo)\b
+click_button=\b(bot[oó]n|bot[oó]es|clicar(?=\s+\S))\b
+ribbon=\b(cinta|aba(?!\s+(?:seguinte|anterior))|guía|guia|ribbon)\b
 cell_click=\bcasilla\s*(?:n[úu]mero\s*)?(\d{1,3})\b
 grid_fine=\bposici[oó]n\s+([1-9])\b
 mouse_up=\b(rat[oó]n\s+arriba|mouse\s+para\s+cima|mouse\s+cima)\b
@@ -70,7 +72,7 @@ siguiente_aplicacion=\b(siguiente aplicaci[oó]n|siguiente aplicacion|siguiente 
 anterior_aplicacion=\b(anterior aplicaci[oó]n|anterior aplicacion|aplicaci[oó]n anterior|anterior app|aplicação anterior)\b
 maximizar_ventana=\b(maximizar ventana|maximizar|poner a pantalla completa|maximizar janela)\b
 minimizar_ventana=\b(minimizar ventana|minimizar la ventana|minimizar|minimizar janela)\b
-ventana_normal=\b(ventana normal|restaurar ventana|tama[ñn]o normal|restaurar|restaurar janela)\b
+ventana_normal=\b(ventana normal|restaurar ventana|tama[ñn]o normal|(?<!escritorio )restaurar(?!\s+(?:el\s+)?escritorio)|restaurar janela)\b
 cerrar_ventana=\b(cerra.*ventana.*|cerrar la ventana|janela fechar)\b
 cerrar_aplicacion=\b(cerrar aplicaci[oó]n|cerrar aplicacion|cerrar la aplicaci[oó]n|aplicação fechar)\b
 ventana_derecha=\b(ventana derecha|ventana a la derecha|mover ventana derecha|janela direita)\b
@@ -116,8 +118,6 @@ raton_cuadrante_dos=\brat[oó]n\s+cuadrante\s+(?:dos|2)\b
 raton_cuadrante_tres=\brat[oó]n\s+cuadrante\s+(?:tres|3)\b
 raton_cuadrante_cuatro=\brat[oó]n\s+cuadrante\s+(?:cuatro|4)\b
 raton_pulsar_doble=\b(rat[oó]n\s+pulsar\s+doble|duplo clique)\b
-raton_pulsar_derecho=\b(rat[oó]n\s+pulsar\s+(derecho|bot[oó]n\s+derecho)|clique dereito)\b
-raton_pulsar_izquierdo=\brat[oó]n\s+pulsar\s+(izquierdo|bot[oó]n\s+izquierdo)\b
 raton_pulsar_centro=\brat[oó]n\s+pulsar\s+centro\b
 raton_mantener=\brat[oó]n\s+mantener\b
 raton_parar=\brat[oó]n\s+parar\b
@@ -150,9 +150,9 @@ una_mayuscula=\b(uma maiúscula|una\s*may[úu]scula|una\s*mayuscula)\b
 mayusculas=\b(todas maiúsculas|may[úu]sculas|mayusculas|may[úu]scula\s*activar)\b
 pulsar_control=\b(pressionar control|pulsar\s*control|pulsar\s*ctrl|pulsar\s*control|mantener\s*control)\b
 levantar_control=\b(liberar control|levantar\s*control|soltar\s*control|liberar\s*control)\b
+levantar_alternativo_grafico=\b(levantar menu gráfico|levantar\s*alternativo\s*gr[aá]fico|soltar\s*altgr|liberar\s*altgr)\b
 levantar_alternativo=\b(liberar menu|levantar\s*alternativo|soltar\s*alt|liberar\s*alt)\b
 alternativo_grafico=\b(pressionar menu gráfico|alternativo\s*gr[aá]fico|altgr|altgr|alt\s*gr)\b
-levantar_alternativo_grafico=\b(levantar menu gráfico|levantar\s*alternativo\s*gr[aá]fico|soltar\s*altgr|liberar\s*altgr)\b
 alternativo=\b(pressionar menu|alternativo|pulsar\s*alt|mantener\s*alt)\b
 
 # Selection hold/release (Shift)
@@ -160,7 +160,7 @@ pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*selecci
 levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b
 
 activate=\b(activar|ativar)\b
-deactivate=\b(desactivar|desativar)\b
+deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b
 pause=\b(pausar|silenciar|temporalmente|deshabilitar temporalmente|desativar temporariamente)\b
 
 # Spelling mode activation
@@ -232,14 +232,15 @@ primero=\b(primero|sinal primeiro)\b
 primera=\b(primera|sinal primeira)\b
 angulo=\b([áaA]ngulo|sinal ângulo)\b
 
-puntoycoma=\b(punto\s*y\s*coma|puntoycoma|semi vírgula)\b
+puntoycoma=\b(punto\s*y\s*coma|puntoycoma|ponto\s+e\s+v[ií]rgula|semi vírgula)\b
 dospuntos=\b(dos\s*puntos|dospuntos)|dois pontos\b
 puntoyaparte=\bpunto\s*y\s*aparte|puntoyaparte\b
+acentotilde=\bacento\s+(?:tilde|til)\b
 punto=\b(punto|ponto)\b
 coma=\b(coma|vírgula)\b
 
 # Accent dead-keys
-acento=\bacento\b
+acento=\bacento\b(?!\s+(?:grave|crase|circunfle[jx]o|tilde|til))
 grave=\b(grave|crase)\b
 circunflejo=\b(circunflejo|circunflexo)\b
 dieresis=\bd[ií]eresis|di[ée]resis\b
@@ -291,7 +292,8 @@ open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicaci
 
 # Reemplazos para modo dictado: formato <regex> => <reemplazo>
 # Ejemplo: 'punto' convertido a '.'
-punto=>.
+# El separador lleva espacios: "punto=>." se leía como la orden `punto` y la dejaba sin efecto
+\s*\bpunto\b(?!\s+(?:de|del|y)\b) => .
 
 # Palabra que desactiva las sustituciones cuando se coloca antes de la frase.
 # Puedes cambiarla aquí, por ejemplo: literal_word=literal

@@ -6,8 +6,8 @@ usuarios reales (tamaños y contrastes pensados para leerse de un vistazo):
 
   PANEL (392 x 44 px)  micrófono · lo último que se oyó entre comillas (amarillo; blanco si no se entendió) ·
                        MODO · estado (escuchando / hecho / no entendí) · fichas (AA, SEL, ×3, acento…)
-  BARRA DE DICA        tarjeta de 2-3 líneas encima del panel: cómo actuar y cómo salir. Se queda mientras el
-                       modo la pide (rejilla, botones, desactivada…) o sale unos segundos al cambiar de modo.
+  BARRA DE DICA        tarjeta de 2-3 líneas encima del panel: cómo actuar y cómo salir. Fija si hay que saber
+                       cómo volver (desactivada, en pausa…); en los demás modos sale unos segundos al entrar.
 
 Los dos: no roban el foco, no salen en Alt+Tab y dejan pasar el clic (WS_EX_NOACTIVATE | TOOLWINDOW |
 TRANSPARENT), así que nunca estorban lo que se está haciendo. Se consulta el estado del asistente cada
@@ -39,43 +39,44 @@ PX_HABLA, PX_LINEA2, PX_CHIP = 16, 14, 11   # tamaños en píxeles
 MARGEN = 14                # de la esquina inferior izquierda del área de trabajo
 DICA_PAD_X, DICA_PAD_Y, DICA_RADIO = 22, 12, 14
 
-PERSISTENT_HINTS = {'grid', 'buttons', 'inactive', 'paused', 'accent'}
-HINT_SECONDS = 8
+PERSISTENT_HINTS = {'inactive', 'paused', 'accent'}
+HINT_SECONDS = 8           # segundos de la dica al entrar en un modo; se va antes si ya se dijo algo
+HINT_SECONDS_BY_MODE = {'buttons': 3, 'grid': 0}   # tapan números; la rejilla lleva su propia leyenda
 LAST_SECONDS = 4         # cuánto se queda "lo último que se oyó" antes de volver al texto de reposo
 POLL_MS = 300
 
 # modo -> (nombre, cómo actuar, cómo salir, reposo)
 TEXTS = {
     'es': {
-        'command': ("COMANDO", "Di «ayuda» para ver lo que puedes decir", "«modo dictado» para escribir", "di «ayuda»"),
+        'command': ("COMANDO", "«modo dictado» para escribir", "«mostrar botones» o «mostrar rejilla» para usar el ratón", "di un comando"),
         'dictation': ("DICTADO", "Lo que digas se escribe en la ventana activa",
                       "«salir del modo dictado» para volver a los comandos", "dictando…"),
-        'spell': ("DELETREAR", "Di una letra (alicante, bilbao, cadiz…) o «tecla 5»",
+        'spell': ("DELETREAR", "Di una letra: «alicante» a, «bilbao» b, «roma» r…",
                   "«salir del modo deletrear» para volver", "di una letra"),
-        'accent': ("ACENTO", "Di la vocal que lleva el acento", "", "di la vocal"),
+        'accent': ("ACENTO", "Di la vocal como al deletrear: «alicante» para á", "", "di la vocal"),
         'grid': ("REJILLA", "Di «casilla N» (1 a 300) para mover el cursor; «posición 1-9» afina",
                  "«cancelar» para cerrarla", "di «casilla N»"),
         'buttons': ("BOTONES", "Di el número para hacer clic (por ejemplo «doce» o «número doce»)",
                     "los números vuelven para el siguiente · «cancelar» sale", "di el número"),
         'inactive': ("DESACTIVADA", "No ejecuto comandos", "Di «activar» para volver", "di «activar»"),
         'paused': ("EN PAUSA", "Silencio temporal", "Después quedará desactivada: di «activar»", "en pausa"),
-        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'dictating': "dictando",
+        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
         'inactive_state': "desactivada", 'paused_state': "en pausa",
     },
     'pt': {
-        'command': ("COMANDO", "Diga «ajuda» para ver o que pode dizer", "«modo ditado» para escrever", "diga «ajuda»"),
+        'command': ("COMANDO", "«modo ditado» para escrever", "«mostrar botões» ou «mostrar grade» para usar o mouse", "diga um comando"),
         'dictation': ("DITADO", "O que você disser é escrito na janela ativa",
                       "«sair do ditado» para voltar aos comandos", "ditando…"),
-        'spell': ("SOLETRAR", "Diga uma letra (alicante, bilbao, cadiz…) ou «tecla 5»",
+        'spell': ("SOLETRAR", "Diga uma letra: «alicante» a, «bilbao» b, «roma» r…",
                   "«sair do modo soletrar» para voltar", "diga uma letra"),
-        'accent': ("ACENTO", "Diga a vogal que leva o acento", "", "diga a vogal"),
+        'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alicante» para á", "", "diga a vogal"),
         'grid': ("GRADE", "Diga «célula N» (1 a 300) para mover o cursor; «posição 1-9» ajusta",
                  "«cancelar» para fechá-la", "diga «célula N»"),
         'buttons': ("BOTÕES", "Diga o número para clicar (por exemplo «doze» ou «número doze»)",
                     "os números voltam para o próximo · «cancelar» sai", "diga o número"),
         'inactive': ("DESATIVADA", "Não executo comandos", "Diga «ativar» para voltar", "diga «ativar»"),
         'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica desativada: diga «ativar»", "em pausa"),
-        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'dictating': "ditando",
+        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
         'inactive_state': "desativada", 'paused_state': "em pausa",
     },
 }
@@ -124,7 +125,7 @@ def texts_for(language):
 
 def signal_for(mode, verdict):
     """Señal del panel: 'listening' (verde), 'alert' (amarillo) o 'error' (rojo)."""
-    if mode == 'inactive' or verdict == 'refused':
+    if mode == 'inactive' or verdict in ('refused', 'failed'):
         return 'error'
     if mode in ('paused', 'accent'):
         return 'alert'
@@ -133,6 +134,13 @@ def signal_for(mode, verdict):
 
 def signal_color(signal):
     return {'listening': ESCUCHANDO, 'alert': AMARILLO, 'error': RECHAZO}[signal]
+
+
+def hint_visible(mode, seconds_in_mode, spoke_since):
+    """¿Se muestra la dica? Fija en los modos que la piden; en los demás, unos segundos o hasta el primer comando."""
+    if mode in PERSISTENT_HINTS:
+        return True
+    return seconds_in_mode < HINT_SECONDS_BY_MODE.get(mode, HINT_SECONDS) and not spoke_since
 
 
 def fit_text(measure, text, width):
@@ -170,7 +178,7 @@ def chips_fit(measure, chips, right, limit):
 
 
 def accent_glyph(kind):
-    return {'acento': '´', 'grave': '`', 'circunflejo': '^', 'dieresis': '¨'}.get(kind, '´')
+    return {'acento': '´', 'grave': '`', 'circunflejo': '^', 'dieresis': '¨', 'tilde': '~'}.get(kind, '´')
 
 
 def _apply_no_focus_style(window):
@@ -278,6 +286,7 @@ class StatusPanel:
         self._last_mode = None
         self._family = "Segoe UI"
         self._fonts = {}
+        self._scale = 1.0           # escala de Windows (1,25 = 125 %): todo se dibuja en px de 96 ppp y se amplía
 
     # --- ciclo de vida ---
     def start(self):
@@ -285,6 +294,7 @@ class StatusPanel:
         if root is None or self._panel is not None:
             return
         self._family = _family()
+        self._scale = max(1.0, root.winfo_fpixels('1i') / 96.0)
         self._panel, self._hint = _Card(root), _Card(root)
         self.window, self.hwnd = self._panel.win, self._panel.hwnd
         self._tick()
@@ -298,8 +308,15 @@ class StatusPanel:
     def _font(self, px, bold):
         key = (px, bold)
         if key not in self._fonts:
-            self._fonts[key] = tkfont.Font(family=self._family, size=-px, weight='bold' if bold else 'normal')
+            self._fonts[key] = tkfont.Font(family=self._family, size=-round(px * self._scale), weight='bold' if bold else 'normal')
         return self._fonts[key]
+
+    def _measure(self, font):
+        """Ancho de un texto en px de 96 ppp."""
+        return lambda text: font.measure(text) / self._scale
+
+    def _px(self, value):
+        return round(value * self._scale)
 
     # --- bucle de consulta ---
     def _tick(self):
@@ -310,11 +327,11 @@ class StatusPanel:
             now = time.time()
             if state.mode != self._last_mode:
                 self._last_mode, self._mode_since = state.mode, now
-            show_hint = state.mode in PERSISTENT_HINTS or (now - self._mode_since) < HINT_SECONDS
-            key = state.key(now) + (show_hint,)
+            show_hint = hint_visible(state.mode, now - self._mode_since, state.heard_time > self._mode_since + 0.5)
+            key = state.key(now) + (show_hint, _work_area())
             if key != self._shown:
-                self._shown = key
                 self._render(state, now, show_hint)
+                self._shown = key   # después: si el dibujo falla, se repite en la vuelta siguiente
             self._panel.raise_on_top()
             self._hint.raise_on_top()
         except Exception as exc:
@@ -332,9 +349,10 @@ class StatusPanel:
         verdict = state.verdict if fresh else None
         signal = signal_for(state.mode, verdict)
         left, top, right, bottom = _work_area()
-        x, y = left + MARGEN, bottom - ALTO - 10
+        x, y = left + self._px(MARGEN), bottom - self._px(ALTO + 10)
         self._draw_panel(t, state, name, rest, heard, verdict, signal)
-        self._panel.place(x, y, ANCHO, ALTO)
+        self._panel.canvas.scale('all', 0, 0, self._scale, self._scale)
+        self._panel.place(x, y, self._px(ANCHO), self._px(ALTO))
         lines = [s for s in (how, leave) if s] if show_hint else []
         if lines:
             self._draw_hint(lines, x, y, right - left)
@@ -364,7 +382,7 @@ class StatusPanel:
             c.create_line(mx + 6, my + MIC - 6, mx + MIC - 6, my + 6, fill=RECHAZO, width=3)
         # fichas a la derecha
         chip_font = self._font(PX_CHIP, True)
-        placed, x_right = chips_fit(chip_font.measure, state.chips, ANCHO - PAD, PAD + MIC + GAP + 150)
+        placed, x_right = chips_fit(self._measure(chip_font), state.chips, ANCHO - PAD, PAD + MIC + GAP + 150)
         y0 = (ALTO - CHIP_ALTO) // 2
         for text, filled, chip_color, left, right in placed:
             if filled:
@@ -382,11 +400,11 @@ class StatusPanel:
         shown = ("“" + text + "”") if quoted else text
         main_color = AMARILLO if (quoted and verdict != 'refused') else BLANCO
         f1 = self._font(PX_HABLA, True)
-        c.create_text(x_text, 3, text=fit_text(f1.measure, shown, width), fill=main_color, font=f1, anchor='nw')
+        c.create_text(x_text, 3, text=fit_text(self._measure(f1), shown, width), fill=main_color, font=f1, anchor='nw')
         f2b, f2 = self._font(PX_LINEA2, True), self._font(PX_LINEA2, False)
         xx = x_text
         c.create_text(xx, 24, text=name, fill=BLANCO, font=f2b, anchor='nw')
-        xx += f2b.measure(name) + 4
+        xx += self._measure(f2b)(name) + 4
         c.create_oval(xx, 31, xx + 3, 34, fill=LAVANDA, outline=LAVANDA)
         xx += 9
         c.create_oval(xx, 29, xx + 7, 36, fill=signal_color(signal), outline=signal_color(signal))
@@ -397,24 +415,22 @@ class StatusPanel:
             status = t['dictating']
         else:
             status = t[verdict] if verdict else t['listening']
-        c.create_text(xx, 24, text=fit_text(f2.measure, status, x_text + width - xx), fill=BLANCO, font=f2, anchor='nw')
+        c.create_text(xx, 24, text=fit_text(self._measure(f2), status, x_text + width - xx), fill=BLANCO, font=f2, anchor='nw')
 
     def _draw_hint(self, lines, panel_x, panel_y, screen_width):
         card = self._hint
         c = card.canvas
         c.delete('all')
-        f1, f2 = self._font(18, True), self._font(15, False)   # 13,5 pt y 11,5 pt de la 1.5, en píxeles
-        max_text = max(280, min(int(screen_width / 3) - MARGEN - 2 * DICA_PAD_X,
-                                int(screen_width * 0.40) - 2 * DICA_PAD_X))
-        fonts = [f1 if i == 0 else f2 for i in range(len(lines))]
-        lines = [fit_text(fonts[i].measure, s, max_text) for i, s in enumerate(lines)]
-        widths = [fonts[i].measure(s) for i, s in enumerate(lines)]
-        heights = [fonts[i].metrics('linespace') for i in range(len(lines))]
-        width = max(widths) + 2 * DICA_PAD_X
-        height = sum(heights) + 4 * (len(lines) - 1) + 2 * DICA_PAD_Y
-        _round_rect(c, 0, 0, width - 1, height - 1, DICA_RADIO, fill=DICA_FONDO, outline=DICA_BORDE)
-        y = DICA_PAD_Y
-        for i, s in enumerate(lines):
-            c.create_text(DICA_PAD_X, y, text=s, fill=DICA_T1 if i == 0 else DICA_T2, font=fonts[i], anchor='nw')
-            y += heights[i] + 4
-        card.place(panel_x, panel_y - height - 8, width, height)
+        fonts = self._font(18, True), self._font(15, False)   # 13,5 pt y 11,5 pt de la 1.5, en píxeles
+        pad_x, pad_y, gap = self._px(DICA_PAD_X), self._px(DICA_PAD_Y), self._px(4)
+        # si no cabe en un tercio de la pantalla sigue en otro renglón: el final suele decir cómo salir
+        max_text = max(self._px(280), screen_width // 3 - self._px(MARGEN) - 2 * pad_x)
+        y, width = pad_y, 0
+        for i, line in enumerate(lines):
+            item = c.create_text(pad_x, y, text=line, width=max_text, fill=DICA_T1 if i == 0 else DICA_T2,
+                                 font=fonts[min(i, 1)], anchor='nw')
+            _, _, right, bottom = c.bbox(item)
+            y, width = bottom + gap, max(width, right + pad_x)
+        height = y - gap + pad_y
+        c.tag_lower(_round_rect(c, 0, 0, width - 1, height - 1, self._px(DICA_RADIO), fill=DICA_FONDO, outline=DICA_BORDE))
+        card.place(panel_x, panel_y - height - self._px(8), width, height)

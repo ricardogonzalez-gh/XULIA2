@@ -373,6 +373,64 @@ def check_is_plausible(checked, covered, confirmed):
 
 # --- nombres -------------------------------------------------------------------------------
 
+# --- renumerar sin cambiar los números que ya están en la pantalla -------------------------------
+
+VACANT, KEPT = -1, -2
+
+
+def same_place(p, q):
+    return abs(p[0] - q[0]) <= DUPLICATE_DISTANCE and abs(p[1] - q[1]) <= DUPLICATE_DISTANCE
+
+
+def same_points(a, b):
+    """¿Las dos lecturas vieron los mismos elementos? Sin tolerancia: faltar 4 de 44 ya es otra pantalla."""
+    return (all(any(same_place(p, q) for q in b) for p in a)
+            and all(any(same_place(q, p) for p in a) for q in b))
+
+
+def stable_numbers(before, vacant, now, still_there):
+    """Qué elemento de `now` lleva cada número: resultado[i] es el del número i+1, VACANT si el suyo se fue o
+    KEPT si sigue siendo el de antes.
+
+    Un número que ya está en la pantalla NO cambia de elemento: entre leer "doce" y decirlo la numeración puede
+    completarse, y el clic caería en otro sitio. Lo nuevo entra al final, hasta el mayor número que se puede
+    decir; un número vacante no se reutiliza. Con la lectura en ese tope, faltar en ella no prueba que el
+    elemento se haya ido (la página creció y ocupó el sitio de la barra del navegador): decide `still_there(i)`.
+    Si ni la mitad sigue en su sitio es otra pantalla y se numera desde el principio.
+    """
+    used, result, kept, valid = [False] * len(now), [], 0, 0
+    for i, point in enumerate(before):
+        found = VACANT
+        if not vacant[i]:
+            valid += 1
+            found = next((j for j, other in enumerate(now) if not used[j] and same_place(point, other)), VACANT)
+            if found != VACANT:
+                used[found] = True
+            elif len(now) >= MAX_ELEMENTS and still_there(i):
+                found = KEPT
+            kept += found != VACANT
+        result.append(found)
+    if kept * 2 < min(valid, len(now)):
+        return list(range(min(len(now), MAX_ELEMENTS)))
+    for j in range(len(now)):
+        if not used[j] and len(result) < MAX_ELEMENTS:
+            result.append(j)
+    while result and result[-1] == VACANT:
+        result.pop()
+    return result
+
+
+def says_loading(reload_hint):
+    """La ayuda del botón Recargar pasa a "Detener la carga..." mientras el navegador carga; su nombre no cambia."""
+    return _fold(reload_hint or "").startswith(("parar", "interromper", "stop", "detener"))
+
+
+def is_system_menu(automation_id):
+    """El menú del icono de la ventana (restaurar, mover, cerrar), con el nombre que le da Windows. La barra de
+    menús de un programa o de una página (Archivo, Editar...) no lo es: esa sí se numera."""
+    return (automation_id or "").lower() == "systemmenubar"
+
+
 def _fold(text):
     decomposed = unicodedata.normalize("NFD", text.casefold())
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))

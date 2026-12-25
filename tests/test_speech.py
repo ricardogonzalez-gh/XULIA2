@@ -3,11 +3,15 @@
 La más importante: NINGÚN texto hablado puede casar con una regla de comando de ningún idioma. El micrófono
 oye la propia voz, y un aviso que contuviera una palabra de comando la ejecutaría.
 """
+import array
 import os
+import random
 import re
 import sys
 import time
 import unittest
+import unittest.mock
+from collections import namedtuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import speech  # noqa: E402
@@ -79,15 +83,53 @@ class VoiceChoice(unittest.TestCase):
         self.assertFalse(speech.voice_matches("zzz", 'pt-BR'))
 
 
+Audio = namedtuple('Audio', 'frame_data sample_rate sample_width')
+RATE = 16000
+
+
+def sound(*parts):
+    """Audio de 16 bits: partes (segundos, 'voz' o 'fondo')."""
+    generator = random.Random(1)
+    samples = array.array('h')
+    for seconds, kind in parts:
+        volume = 6000 if kind == 'voz' else 60
+        samples.extend(int(generator.uniform(-volume, volume)) for _ in range(int(seconds * RATE)))
+    return Audio(samples.tobytes(), RATE, 2)
+
+
 class SelfHearingGuard(unittest.TestCase):
-    def test_overlap_window_includes_the_tail(self):
-        spoken = speech.Speaker(lambda: 'pt-BR', enabled=True)
-        now = time.time()
-        spoken._spans = [(now - 2.0, now - 1.5)]       # habló hace 1,5-2 s
-        self.assertFalse(spoken.overlaps(now - 0.8, now - 0.5), "después de la cola: es otra cosa")
-        self.assertTrue(spoken.overlaps(now - 1.7, now - 1.4), "captó mientras hablaba")
-        spoken._spans = [(now - 2.0, now - 0.3)]       # acaba de terminar: la cola aún puede oírse
-        self.assertTrue(spoken.overlaps(now - 0.2, now), "la cola de la voz cuenta")
+    def setUp(self):
+        self.speaker, self.now = speech.Speaker(lambda: 'pt-BR', enabled=True), time.time()
+
+    def test_audio_without_the_voice_is_untouched(self):
+        audio = sound((0.5, 'fondo'), (1, 'voz'), (0.9, 'fondo'))
+        self.assertIs(self.speaker.without_own_voice(audio, self.now), audio)
+        self.speaker._spans = [(self.now - 9, self.now - 8)]
+        self.assertIs(self.speaker.without_own_voice(audio, self.now), audio)
+
+    def test_only_the_own_voice_is_nothing_to_recognize(self):
+        audio = sound((0.5, 'fondo'), (1, 'voz'), (0.9, 'fondo'))   # la voz sonó entre -1,9 y -0,9 s
+        self.speaker._spans = [(self.now - 1.9, self.now - 0.9)]
+        self.assertIsNone(self.speaker.without_own_voice(audio, self.now))
+
+    def test_what_the_user_says_right_after_the_voice_is_kept(self):
+        # "Dictado encendido" (1 s), medio segundo de pausa y 3 s dictados, todo en la misma captura
+        audio = sound((0.2, 'fondo'), (1, 'voz'), (0.5, 'fondo'), (3, 'voz'), (0.9, 'fondo'))
+        self.speaker._spans = [(self.now - 5.4, self.now - 4.4)]
+        result = self.speaker.without_own_voice(audio, self.now)
+        self.assertEqual(len(result.frame_data), len(audio.frame_data))
+        second = RATE * 2
+        self.assertEqual(result.frame_data[int(0.3 * second):int(1.2 * second)].strip(b'\0'), b'', 'la voz propia no se borró')
+        self.assertEqual(result.frame_data[int(1.7 * second):], audio.frame_data[int(1.7 * second):], 'se tocó lo dictado')
+
+    def test_a_hung_voice_does_not_leave_the_program_deaf(self):
+        self.speaker._speaking_since = self.now - 60
+        audio = sound((0.5, 'fondo'), (1, 'voz'), (0.9, 'fondo'))
+        self.assertIs(self.speaker.without_own_voice(audio, self.now), audio)
+
+    def test_a_volume_that_is_not_a_number_is_ignored(self):
+        with unittest.mock.patch.dict(os.environ, {'XULIA2_VOZ_VOLUMEN': 'alto'}):
+            self.assertEqual(speech.speech_volume(), 100)
 
     def test_disabled_speaker_says_nothing(self):
         spoken = speech.Speaker(lambda: 'pt-BR', enabled=False)

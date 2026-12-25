@@ -8,13 +8,15 @@ Cuidados que vienen de la versión 1.5 y de un ensayo con micrófono real:
   - UN AVISO HABLADO NUNCA PUEDE CONTENER UNA PALABRA DE COMANDO: el micrófono oye la propia voz y la
     ejecutaría ("mensaje ativo" se oyó como el comando 'mensaje ativo' en el primer ensayo). La prueba
     comprueba que ningún texto de aviso casa con ninguna regla de ningún idioma;
-  - mientras se habla (y un poco después) lo que capta el micrófono se descarta: `overlaps()`;
+  - lo que el micrófono captó mientras se hablaba (y un poco después) se borra del audio, y solo eso:
+    `without_own_voice()`. Descartar la frase entera hacía perder lo primero que se dicta tras el aviso;
   - la voz va en un hilo propio: hablar nunca retrasa la escucha ni un comando, y un aviso nuevo
     sustituye al que espera (no se acumulan);
   - solo se habla con una voz del idioma elegido: leer español con una voz portuguesa es peor que callar.
 
 Se apaga con `[general] voz = no` en %APPDATA%\\Xulia2\\config.ini o con la variable XULIA2_VOZ=0.
 """
+import array
 import configparser
 import os
 import queue
@@ -43,7 +45,9 @@ EVENTS = {
     },
 }
 _PRIMARY_LANGUAGE = {'pt': 0x16, 'es': 0x0A}   # id de idioma primario de Windows
-TAIL = 0.6        # s tras el final de la voz en los que el micrófono aún puede oír su cola
+TAIL = 0.4            # s tras el final de la voz en los que el micrófono aún puede oír su cola
+MAX_SPEECH = 6        # s: ningún aviso dura tanto; si la voz de Windows se cuelga, se deja de esperar por ella
+MIN_VOICE = 0.15      # s de sonido que tienen que quedar para que valga la pena reconocer el resto
 
 
 def speech_enabled():
@@ -85,9 +89,28 @@ def voice_matches(attribute, language):
     return False
 
 
-def estimate_seconds(text):
-    """Duración aproximada de una frase hablada (la voz real la corrige al terminar)."""
-    return 0.5 + 0.075 * len(text or '')
+def speech_volume():
+    """0-100, de XULIA2_VOZ_VOLUMEN; 100 si no está o no es un número."""
+    try:
+        return max(0, min(100, int(os.environ.get('XULIA2_VOZ_VOLUMEN', '100'))))
+    except ValueError:
+        return 100
+
+
+def _has_voice(frame_data, sample_rate, muted):
+    """¿Queda sonido por encima del fondo fuera de los tramos `muted` [(desde, hasta) en muestras]? (audio de 16 bits)"""
+    samples = array.array('h')
+    samples.frombytes(frame_data[:len(frame_data) // 2 * 2])
+    block = max(1, int(sample_rate * 0.03))
+    levels = []
+    for start in range(0, len(samples) - block, block):
+        if not any(a < start + block and b > start for a, b in muted):
+            chunk = samples[start:start + block]
+            levels.append((sum(v * v for v in chunk) / block) ** 0.5)
+    if not levels:
+        return False
+    background = sorted(levels)[len(levels) // 10]
+    return sum(level > max(30, background * 2) for level in levels) * 0.03 >= MIN_VOICE
 
 
 class Speaker:
@@ -120,18 +143,33 @@ class Speaker:
             except queue.Empty:
                 break
         self._queue.put((text, language))
-        # el micrófono puede oír el aviso desde ya: se anota la ventana estimada
-        now = time.time()
-        self._spans.append((now, now + estimate_seconds(text)))
-        self._spans = self._spans[-8:]
         return text
 
-    def overlaps(self, start, end):
-        """¿La voz sonó (o su cola) mientras el micrófono captaba entre `start` y `end`?"""
-        now = time.time()
-        if self._speaking_since is not None:
-            return True
-        return any(s - 0.2 < end and e + TAIL > start for s, e in self._spans)
+    def _own_voice(self, start, end):
+        """[(desde, hasta)] en que la voz (o su cola) sonó entre `start` y `end`."""
+        spans = list(self._spans)
+        since = self._speaking_since
+        if since is not None:
+            spans.append((since, min(time.time(), since + MAX_SPEECH)))
+        return [(max(start, a - 0.1), min(end, b + TAIL)) for a, b in spans if a - 0.1 < end and b + TAIL > start]
+
+    def without_own_voice(self, audio, end):
+        """El audio (AudioData que terminó de captarse en `end`) sin la voz de respuesta: ese tramo queda en silencio.
+
+        El mismo audio si la voz no sonó; None si, quitándola, no queda nada que reconocer."""
+        rate, width = audio.sample_rate, audio.sample_width
+        start = end - len(audio.frame_data) / float(rate * width)
+        spans = self._own_voice(start, end)
+        if not spans:
+            return audio
+        muted = [(int((a - start) * rate), int((b - start) * rate)) for a, b in spans]
+        data = bytearray(audio.frame_data)
+        for a, b in muted:
+            b = min(b, len(data) // width)
+            data[a * width:b * width] = bytes(max(0, b - a) * width)
+        if width == 2 and not _has_voice(bytes(data), rate, muted):
+            return None
+        return type(audio)(bytes(data), rate, width)
 
     def stop(self):
         self.enabled = False

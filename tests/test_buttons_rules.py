@@ -264,5 +264,61 @@ class RectSemantics(unittest.TestCase):
         self.assertTrue(r.intersection(Rect(40, 40, 5, 5)).is_empty)
 
 
+def grid(count, shift=0):
+    return [(100 + 60 * (i % 12) + shift, 100 + 40 * (i // 12) + shift) for i in range(count)]
+
+
+class StableNumbers(unittest.TestCase):
+    """Un número que ya está en la pantalla no cambia de elemento: el usuario puede estar diciéndolo."""
+
+    def numbers(self, before, now, vacant=None, still_there=lambda i: False):
+        return br.stable_numbers(before, vacant or [False] * len(before), now, still_there)
+
+    def test_what_arrives_later_goes_at_the_end(self):
+        before, now = grid(40), grid(44)[::-1]      # el árbol, además, cambió de orden
+        order = self.numbers(before, now)
+        self.assertEqual([now[j] for j in order[:40]], before)
+        self.assertEqual(len(set(order)), 44)
+
+    def test_what_left_keeps_its_number_empty_and_nobody_reuses_it(self):
+        before, now = grid(20), grid(20)
+        del now[4]
+        order = self.numbers(before, now)
+        self.assertEqual((len(order), order[4], now[order[5]]), (20, br.VACANT, before[5]))
+        now.append((1500, 900))
+        order = self.numbers(before, now, [i == 4 for i in range(20)])
+        self.assertEqual((order[4], now[order[20]]), (br.VACANT, (1500, 900)))
+
+    def test_a_full_reading_does_not_prove_that_something_left(self):
+        before, now = grid(26), grid(120)[7:106]
+        order = self.numbers(before, now, still_there=lambda i: i != 3)
+        self.assertEqual(len(order), br.MAX_ELEMENTS)
+        self.assertEqual(order[:7], [br.VACANT if i == 3 else br.KEPT for i in range(7)])
+        self.assertEqual([now[j] for j in order[7:26]], before[7:])
+        self.assertEqual(self.numbers(before, now[:50], still_there=lambda i: True)[0], br.VACANT)
+
+    def test_another_screen_starts_again_from_one(self):
+        self.assertEqual(self.numbers(grid(36), grid(120, 45)), list(range(99)))
+        self.assertEqual(self.numbers(grid(5), []), [])
+
+    def test_four_missing_of_forty_four_is_another_screen(self):
+        self.assertFalse(br.same_points(grid(40), grid(44)))
+        self.assertFalse(br.same_points(grid(44), grid(40)))
+        self.assertTrue(br.same_points(grid(44), grid(44, 3)[::-1]))
+
+
+class SmallSignals(unittest.TestCase):
+    def test_the_browser_says_that_it_is_loading(self):
+        for hint in ("Detener la carga de esta página", "Parar de carregar esta página", "Stop loading this page"):
+            self.assertTrue(br.says_loading(hint), hint)
+        for hint in ("Volver a cargar esta página", "Recarregar esta página", "Reload this page", "", None):
+            self.assertFalse(br.says_loading(hint), hint)
+
+    def test_only_the_system_menu_loses_its_numbers(self):
+        self.assertTrue(br.is_system_menu("SystemMenuBar"))
+        for menu in ("docs-menubar", "MenuBar", "", None):
+            self.assertFalse(br.is_system_menu(menu), menu)
+
+
 if __name__ == "__main__":
     unittest.main()
