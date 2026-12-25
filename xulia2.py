@@ -38,6 +38,8 @@ except Exception:
 import traceback
 import unicodedata
 from collections import OrderedDict
+from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
+                          AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
 import tempfile
 from speech import Speaker, speech_enabled, speech_volume
@@ -664,6 +666,12 @@ class VoiceControlAssistant:
         self._correction_active_index = 0
         self._correction_target = None
         self._start_tk_thread()
+        # Franja de estado: modo actual, último comando entendido y, según el modo, cómo actuar y salir.
+        self._panel_last = None
+        self.status_panel = None
+        if panel_enabled():
+            self.status_panel = StatusPanel(lambda: self._tk_root, self._panel_state)
+            self._tk_queue.put((self.status_panel.start, (), {}))
         self._create_tray_icon()
         # Try to load a local Vosk model (optional). Models are expected under ./models
         self.vosk_available = False
@@ -1198,6 +1206,39 @@ class VoiceControlAssistant:
         draw.ellipse((8, 8, 56, 56), fill=color, outline=(255, 255, 255, 255), width=3)
         draw.text((18, 18), "V", fill=(255, 255, 255, 255))
         return image
+
+    def _panel_state(self):
+        """PanelState para el panel de estado (modo, idioma, lo último que se oyó y las fichas); se llama
+        desde el hilo de Tk."""
+        mode = mode_from_state(
+            active=getattr(self, 'active', True),
+            paused=time.time() < getattr(self, 'silenced_until', 0),
+            grid=self.grid.visible,
+            buttons=getattr(self, 'button_mode', False),
+            dictation=getattr(self, 'dictation_mode', False),
+            spell=getattr(self, 'spell_mode', False),
+            accent=bool(getattr(self, 'pending_accent', None)),
+        )
+        # fichas por orden de importancia: lo que sigue "armado" y afectará a lo próximo que se haga
+        chips = []
+        if getattr(self, '_pending_repeat', None):
+            chips.append(("×%d" % self._pending_repeat, True, PANEL_AMARILLO))
+        if getattr(self, 'mouse_direction', None):
+            chips.append((texts_for(self.language)['mouse'], True, PANEL_AMARILLO))
+        for flag, label in (('_ctrl_down', 'Ctrl'), ('_alt_down', 'Alt'), ('_altgr_down', 'AltGr')):
+            if getattr(self, flag, False):
+                chips.append((label, True, PANEL_AMARILLO))
+        if getattr(self, '_shift_locked', False):
+            chips.append(("AA", True, PANEL_BLANCO))
+        elif getattr(self, '_single_shift', False):
+            chips.append(("Aa", True, PANEL_BLANCO))
+        if getattr(self, '_shift_down', False):
+            chips.append(("SEL", True, PANEL_BLANCO))
+        if getattr(self, 'pending_accent', None):
+            chips.append((accent_glyph(self.pending_accent), True, PANEL_AMARILLO))
+        last = self._panel_last   # (instante, texto oído, 'done' | 'refused') o None
+        heard_time, heard, verdict = last if last else (0.0, '', None)
+        return PanelState(mode, self.language, heard, heard_time, verdict, chips)
 
     def _update_tray_icon(self):
         if self.icon is not None:
@@ -1775,14 +1816,18 @@ class VoiceControlAssistant:
                             except Exception:
                                 matched_text = ''
                             print(f"Comando reconocido (deletrear): key='{key}' matched='{matched_text}' text='{text}'")
+                            self._panel_last = (time.time(), text, None)
                             handled = self._dispatch_command_handler(key, handler, match, stripped_spell, normalized_spell)
                             if handled:
+                                self._panel_last = (time.time(), text, 'done')
                                 return
                         except Exception as e:
+                            self._panel_last = (time.time(), text, 'failed')
                             print(f"Error handling spell command '{key}': {e}")
                             traceback.print_exc()
                             return
                 # nothing matched in spell mode
+                self._panel_last = (time.time(), text, 'refused')
                 self.notify('Comando no reconocido en modo deletrear')
                 return
             else:
@@ -1803,9 +1848,11 @@ class VoiceControlAssistant:
                             except Exception:
                                 matched_text = ''
                             print(f"Comando reconocido: key='{key}' matched='{matched_text}' text='{text}'")
+                            self._panel_last = (time.time(), text, None)
                             # Pass the stripped text to handlers so they receive the command without the word 'comando'
                             handled = self._dispatch_command_handler(key, handler, match, stripped, normalized)
                             if handled:
+                                self._panel_last = (time.time(), text, 'done')
                                 # If a single-use shift was active, release it after handling the next command
                                 try:
                                     if getattr(self, '_single_shift', False) and key != 'una_mayuscula':
@@ -1817,6 +1864,7 @@ class VoiceControlAssistant:
                                     pass
                                 return
                         except Exception as e:
+                            self._panel_last = (time.time(), text, 'failed')
                             print(f"Error handling command '{key}': {e}")
                             traceback.print_exc()
                             return
@@ -4081,6 +4129,7 @@ class VoiceControlAssistant:
             pyautogui.doubleClick()
             self.notify("Doble clic realizado")
             return
+        self._panel_last = (time.time(), normalized, 'refused')
         self.notify("Comando no reconocido")
 
     def show_help(self):
