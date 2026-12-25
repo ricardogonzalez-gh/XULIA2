@@ -40,6 +40,7 @@ import unicodedata
 from collections import OrderedDict
 import webbrowser
 import tempfile
+from speech import Speaker, speech_enabled, speech_volume
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -609,6 +610,9 @@ class VoiceControlAssistant:
         self.last_phrases = []
         self.silenced_until = 0
         self.language = resolve_language(idioma)
+        # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
+        # [general] voz = no en %APPDATA%\Xulia2\config.ini o con XULIA2_VOZ=0.
+        self.speaker = Speaker(lambda: self.language, enabled=speech_enabled(), volume=speech_volume(), log=print)
         # Prefer Vosk by default if you have local Vosk models under ./models
         # Change to 'sphinx' or 'google' if you prefer those engines.
         self.recognition_engine = "vosk"  # auto, vosk, google or sphinx
@@ -909,8 +913,8 @@ class VoiceControlAssistant:
             "grid_hide": lambda m, t, n: (self.grid.hide() or self.notify("Rejilla oculta") or True),
             "grid_fine": self._handle_grid_fine,
             "buttons_show": self._handle_buttons_show,
-            "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or True),
-            "dictation_on": lambda m, t, n: (setattr(self, 'dictation_mode', True) or self._update_tray_icon() or self.notify("Modo dictado activado") or True),
+            "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or self._say('dictation_off') or True),
+            "dictation_on": lambda m, t, n: (setattr(self, 'dictation_mode', True) or self._update_tray_icon() or self.notify("Modo dictado activado") or self._say('dictation_on') or True),
             "correct_last": lambda m, t, n: (self._delete_last_phrase() or True),
             "correct_word": self._select_previous_word,
             "cell_click": self._handle_cell_click,
@@ -1429,6 +1433,7 @@ class VoiceControlAssistant:
         self.running = False
         self.active = False
         self._release_inputs()
+        self.speaker.stop()
         self.grid.hide()
         self.button_mode = False
         self.button_targets = []
@@ -1461,10 +1466,18 @@ class VoiceControlAssistant:
         if getattr(self, '_mouse_held', False):
             self._mouse_release_left()
 
+    def _say(self, event):
+        """Habla un aviso (no bloquea). Un fallo de la voz nunca puede afectar a lo que se está haciendo."""
+        try:
+            self.speaker.say(event)
+        except Exception:
+            pass
+
     def activate(self):
         self.active = True
         self.silenced_until = 0
         self.notify("Asistente activado")
+        self._say('activated')
         try:
             self._update_tray_icon()
         except Exception:
@@ -1474,6 +1487,7 @@ class VoiceControlAssistant:
         self.active = False
         self._release_inputs()
         self.notify("Asistente desactivado")
+        self._say('deactivated')
         try:
             self._update_tray_icon()
         except Exception:
@@ -1484,6 +1498,7 @@ class VoiceControlAssistant:
         self._release_inputs()
         self.silenced_until = time.time() + seconds
         self.notify(f"Asistente desactivado temporalmente {seconds}s")
+        self._say('paused')
         try:
             self._update_tray_icon()
         except Exception:
@@ -1525,6 +1540,7 @@ class VoiceControlAssistant:
             if not self._mic_failed:
                 self._mic_failed = True
                 self.notify("Error de micrófono: se reintenta solo")
+                self._say('mic_error')
             time.sleep(self.MIC_RETRY_SECONDS[min(attempt, len(self.MIC_RETRY_SECONDS) - 1)])
             attempt += 1
 
@@ -1591,6 +1607,10 @@ class VoiceControlAssistant:
 
     def _process_audio(self, audio, captured_end):
         """Reconoce una frase y la pasa al hilo de comandos, con el instante en que se dijo."""
+        # quita del audio la voz de respuesta que el micrófono haya oído
+        audio = self.speaker.without_own_voice(audio, captured_end)
+        if audio is None:
+            return
         engine_used, text = self._recognize_audio(audio)
         if not text:
             return
