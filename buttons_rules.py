@@ -27,10 +27,11 @@ import unicodedata
 BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK, IMAGE, LISTITEM = 50000, 50002, 50003, 50004, 50005, 50006, 50007
 MENUBAR, MENU, RADIOBUTTON, SCROLLBAR, TABITEM, TOOLBAR = 50010, 50009, 50013, 50014, 50019, 50021
 TEXT, TREEITEM, GROUP, DATAITEM, SPLITBUTTON, TITLEBAR = 50020, 50024, 50026, 50029, 50031, 50037
+MENUITEM = 50011
 TAB, LIST, TREE, DATAGRID, DOCUMENT, WINDOW, PANE, HEADER = 50018, 50008, 50023, 50028, 50030, 50032, 50033, 50036
 
-INTERACTIVE_TYPES = {BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK, LISTITEM, 50011, RADIOBUTTON,
-                     TABITEM, TREEITEM, SPLITBUTTON}  # 50011 = MenuItem
+INTERACTIVE_TYPES = {BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK, LISTITEM, MENUITEM, RADIOBUTTON,
+                     TABITEM, TREEITEM, SPLITBUTTON}
 # focusable containers do not count (they would number the whole window)
 CONTAINER_TYPES = {GROUP, DOCUMENT, WINDOW, PANE, HEADER, TAB, LIST, TREE, DATAGRID}
 ROW_TYPES = {DATAITEM, LISTITEM, TREEITEM}
@@ -41,6 +42,7 @@ CAPTION_NAMES = {"minimizar", "maximizar", "restaurar", "fechar",     # pt
                  "cerrar"}                                            # es
 DUPLICATE_DISTANCE = 6   # px: points closer than this with the same name are the same element
 MAX_ELEMENTS = 99        # largest number that can be said
+MAX_COLLECT = 400        # candidates gathered before choosing who gets those numbers (who_gets_number)
 
 
 class Rect:
@@ -121,7 +123,8 @@ def _row_above(type_numbered_above):
 
 
 def cell_inside_row(control_type, type_numbered_above, read_only):
-    """Celda, texto o campo de solo lectura dentro de una fila ya numerada: no lleva número (regla A).
+    """Celda, texto o campo donde no se puede escribir (de solo lectura o sin foco: la columna de fecha del
+    Explorador de archivos) dentro de una fila ya numerada: no lleva número (regla A).
 
     Es por TIPO, nunca por nombre: el nombre de la fila agrega el texto de lo que hay dentro, y
     esos botones llevan a otro sitio. Botón, enlace, casilla y campo editable se quedan.
@@ -131,6 +134,61 @@ def cell_inside_row(control_type, type_numbered_above, read_only):
     if control_type in (DATAITEM, TEXT):
         return True
     return control_type == EDIT and read_only
+
+
+def number_priority(control_type, inside_row):
+    """0 = filas y lo que está fuera de ellas, 1 = casillas de una fila, 2 = sus demás accesorios.
+
+    En un correo web cada fila gasta cuatro números (la fila, la casilla, la estrella, la etiqueta) y las
+    carpetas se quedaban sin ninguno. Si hay sitio para todos no cambia nada."""
+    if not inside_row or control_type in ROW_TYPES:
+        return 0
+    return 1 if control_type == CHECKBOX else 2
+
+
+def who_gets_number(priorities, maximum):
+    """Quién se queda con número si no hay para todos: primero la prioridad menor y, a igualdad, el orden."""
+    chosen = set(sorted(range(len(priorities)), key=lambda i: priorities[i])[:maximum])
+    return [i in chosen for i in range(len(priorities))]
+
+
+def under_loose_window(centers, loose_of, loose_rects):
+    """El menú, la lista o la galería que se abre en una ventana propia tapa botones de la principal: su número
+    saldría dibujado encima de las opciones. `loose_of[i]`: ventana suelta del botón i (-1 = la principal);
+    la 0 es la de arriba. Solo cuentan las que tienen botones: un texto de ayuda no quita números."""
+    with_buttons = set(loose_of)
+    return [any(k in with_buttons and loose_rects[k].contains_point(*center)
+                for k in range(len(loose_rects) if mine < 0 else mine))
+            for center, mine in zip(centers, loose_of)]
+
+
+# En Excel cada celda acepta el foco: cientos de ellas gastarían los números y el tiempo de la búsqueda antes
+# de llegar a la cinta. Clases e identificadores: código de NVDA (EXCEL7, _WwG, UIA_AutomationId_Word_Content).
+_SHEET_TYPES = {DATAGRID, DATAITEM, 50034, 50035, 50036}    # 50034-36 = Header, HeaderItem, Table
+OFFICE_PROGRAMS = {"winword", "excel", "powerpnt", "outlook", "msaccess", "onenote", "mspub", "visio"}
+
+
+def is_sheet_piece(control_type, window_class):
+    """Celdas y cabeceras de una hoja de Excel. Las pestañas de las hojas, en la misma ventana, se quedan."""
+    return window_class == "EXCEL7" and control_type in _SHEET_TYPES
+
+
+def is_word_page(control_type, window_class, automation_id):
+    """El texto de Word lleva un solo número (el clic pone el cursor); lo de dentro no son botones."""
+    return (window_class == "_WwG" and control_type == EDIT
+            and (automation_id or "").startswith("UIA_AutomationId_Word_Content"))
+
+
+def mouse_first(is_content, program, control_type):
+    """¿Clic de ratón antes que el patrón UIA? En la web siempre: el patrón a menudo no llega a la página.
+
+    En un programa, los botones y las opciones de menú también: si abren un diálogo, el patrón no vuelve hasta
+    que se cierra y, mientras, el programa no se deja leer (medido con un botón de Win32 y otro de .NET): el
+    diálogo se quedaría sin números. Lo demás va por el patrón, que no depende de lo que haya en el punto;
+    en Office, solo la lista y el botón dividido: en su centro el ratón no sabe cuál de las dos partes se quiere."""
+    if is_content or control_type in (BUTTON, MENUITEM):
+        return True
+    return control_type not in (COMBOBOX, SPLITBUTTON) and (program or "").lower() in OFFICE_PROGRAMS
 
 
 def link_repeats_row_click(control_type, type_numbered_above, link_rect, row_click):

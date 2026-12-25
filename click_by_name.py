@@ -1,6 +1,6 @@
 """Clic por nombre: "botón guardar", "clicar en aceptar", "opción archivo".
 
-Busca en la ventana activa (y en sus ventanas de render) un elemento clicable con ese nombre, sin mayúsculas
+Busca en la ventana activa (en sus ventanas de render y en sus menús abiertos) un elemento clicable con ese nombre, sin mayúsculas
 ni acentos, y hace clic SOLO si hay uno. Un clic equivocado en "Eliminar" es peor que no hacer nada: ante la
 duda se avisa y el usuario elige con los números. En la duda entra que:
   - haya varios con el mismo nombre;
@@ -45,9 +45,10 @@ def name_kind(real, wanted):
 
 
 class Candidate:
-    __slots__ = ("element", "name", "point", "rect", "is_content", "interactive", "kind")
+    __slots__ = ("element", "name", "point", "rect", "is_content", "interactive", "kind", "ctype", "loose")
 
-    def __init__(self, element, name, point, rect, is_content, interactive, kind):
+    def __init__(self, element, name, point, rect, is_content, interactive, kind, ctype, loose):
+        self.ctype, self.loose = ctype, loose
         self.element, self.name, self.point, self.rect = element, name, point, rect
         self.is_content, self.interactive, self.kind = is_content, interactive, kind
 
@@ -65,6 +66,15 @@ def search(hwnd, area, wanted):
                 queue.append(nb._Node(element, in_doc=True))
         except Exception:
             pass
+    areas = [area]                      # la ventana y, después, cada menú o lista abierto en ventana propia
+    for handle in nb.loose_windows(hwnd):
+        try:
+            node = nb._Node(uia.ElementFromHandleBuildCache(handle, cache))
+            areas.append(nb.window_rect(handle))
+            node.loose = len(areas) - 2
+            queue.appendleft(node)      # primero: el mismo menú puede colgar también de la ventana
+        except Exception:
+            pass
     found, points, names = [], [], []
     started, visited = time.time(), 0
 
@@ -73,6 +83,7 @@ def search(hwnd, area, wanted):
 
     while queue and in_time():
         node = queue.popleft()
+        area_here = areas[node.loose + 1]
         try:
             child = walker.GetFirstChildElementBuildCache(node.el, cache)
         except Exception:
@@ -83,19 +94,21 @@ def search(hwnd, area, wanted):
                 ctype, rect = child.CachedControlType, nb._cached_rect(child)
                 rect_valid = rect.width > 1 and rect.height > 1
                 # como en la 1.5 no se poda ningún tipo (la barra de menús guarda "Archivo", "Editar"...)
-                if not rect_valid or rect.intersects(area):
+                if not rect_valid or rect.intersects(area_here):
                     name = child.CachedName or ""
                     center = (rect.x + rect.width // 2, rect.y + rect.height // 2)
                     kind = name_kind(name, wanted) if rect_valid and ctype not in br.CONTAINER_TYPES else None
                     interactive = kind is not None and br.is_interactive(ctype, bool(child.CachedIsKeyboardFocusable))
                     frame = not node.in_doc and center[1] < area.y + nb.BAND_TOP_PX and br.is_caption_name(name)
                     if ((kind == "exact" or (kind and interactive)) and not frame and child.CachedIsEnabled
-                            and not child.CachedIsOffscreen and area.contains_point(*center)
+                            and not child.CachedIsOffscreen and area_here.contains_point(*center)
                             and not br.is_duplicate(points, names, center, name)):
                         points.append(center)
                         names.append(name)
-                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind))
-                    queue.append(nb._Node(child, in_doc=node.in_doc or ctype == br.DOCUMENT))
+                        found.append(Candidate(child, name, center, rect, node.in_doc, interactive, kind, ctype, node.loose))
+                    below = nb._Node(child, in_doc=node.in_doc or ctype == br.DOCUMENT)
+                    below.loose = node.loose
+                    queue.append(below)
             except Exception:
                 pass   # el elemento desapareció a mitad de camino
             child = nb._next(walker, child, cache)
@@ -189,7 +202,7 @@ def click_by_name(name):
     before = wintypes.POINT()
     nb.user32.GetCursorPos(ctypes.byref(before))
     try:
-        if target.is_content or not nb.act_by_pattern(target.element):
+        if nb.mouse_first(target, target.point, hwnd) or not nb.act_by_pattern(target.element):
             nb.physical_click(target.point)
             time.sleep(0.1)
             nb.user32.SetCursorPos(before.x, before.y)   # quien apunta con la cabeza no pierde su sitio

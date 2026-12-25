@@ -40,7 +40,7 @@ class Walker:
 
 class ByName(unittest.TestCase):
     def setUp(self):
-        self.acted, self.clicks, self.covered, self.root = [], [], set(), None
+        self.acted, self.clicks, self.covered, self.root, self.menus, self.on_top = [], [], set(), None, {}, WINDOW
         outer = self
 
         class PrecisePoint:
@@ -49,10 +49,11 @@ class ByName(unittest.TestCase):
             def classify(self, point, element, rect, own_pid):
                 return "COVERED" if element.CachedName in outer.covered else "OK"
 
-        uia = types.SimpleNamespace(RawViewWalker=Walker(), ElementFromHandleBuildCache=lambda hwnd, cache: self.root)
-        user32 = mock.Mock(GetForegroundWindow=lambda: WINDOW, WindowFromPoint=lambda point: WINDOW)
+        uia = types.SimpleNamespace(RawViewWalker=Walker(), ElementFromHandleBuildCache=lambda hwnd, cache: self.menus.get(hwnd, self.root))
+        user32 = mock.Mock(GetForegroundWindow=lambda: WINDOW, WindowFromPoint=lambda point: self.on_top, GetAncestor=lambda hwnd, flag: hwnd)
         for name, value in (("load_uia", lambda: (None, uia)), ("_make_cache", lambda uia: None), ("render_windows", lambda hwnd: []),
-                            ("class_name", lambda hwnd: "Notepad"), ("window_pid", lambda hwnd: 1), ("PrecisePoint", PrecisePoint),
+                            ("class_name", lambda hwnd: "Notepad"), ("window_pid", lambda hwnd: 1), ("loose_windows", lambda hwnd: list(self.menus)),
+                            ("program_name", lambda hwnd: "notepad"), ("PrecisePoint", PrecisePoint),
                             ("window_rect", lambda hwnd: br.Rect(0, 0, 1900, 1000)), ("user32", user32), ("physical_click", self.clicks.append),
                             ("act_by_pattern", lambda element: self.acted.append(element.CachedName) or True)):
             patcher = mock.patch.object(nb, name, value)
@@ -74,7 +75,7 @@ class ByName(unittest.TestCase):
         self.assertEqual(cn.click_by_name("guardar"), ("clicked", "Guardar"))
         self.window("Configuração", "Voltar")
         self.assertEqual(cn.click_by_name("configuracao"), ("clicked", "Configuração"))
-        self.assertEqual(self.acted, ["Guardar", "Configuração"])
+        self.assertEqual(self.clicks, [(200, 195), (200, 115)])
 
     def test_the_shortcut_after_the_name_does_not_count(self):
         self.window("Enviar (Ctrl-Enter)", "Descartar")
@@ -119,6 +120,23 @@ class ByName(unittest.TestCase):
         with mock.patch.object(nb, "BFS_BUDGET", 0.1):
             self.assertEqual(cn.click_by_name("abrir"), ("incomplete", None))
         self.assertEqual(self.acted, [])
+
+    def test_a_button_goes_by_mouse_and_what_is_covered_or_is_not_a_button_by_pattern(self):
+        self.window("Examinar", ("Recordar", br.CHECKBOX))
+        self.assertEqual(cn.click_by_name("examinar"), ("clicked", "Examinar"))
+        self.assertEqual((self.acted, self.clicks), ([], [(200, 115)]))
+        self.assertEqual(cn.click_by_name("recordar"), ("clicked", "Recordar"))
+        self.on_top = 900          # otra ventana tapa el botón
+        self.assertEqual(cn.click_by_name("examinar"), ("clicked", "Examinar"))
+        self.assertEqual((self.acted, self.clicks), (["Recordar", "Examinar"], [(200, 115)]))
+
+    def test_the_options_of_an_open_menu_are_found_even_outside_the_window(self):
+        self.window("Negrita")
+        self.menus = {600: Element("", br.MENU, (1800, 900, 2100, 1200), [Element("Copiar", br.MENUITEM, (1800, 1100, 2100, 1130))])}
+        self.on_top = 600
+        with mock.patch.object(nb, "window_rect", lambda hwnd: br.Rect(1800, 900, 300, 300) if hwnd == 600 else br.Rect(0, 0, 1900, 1000)):
+            self.assertEqual(cn.click_by_name("copiar"), ("clicked", "Copiar"))
+        self.assertEqual((self.acted, self.clicks), ([], [(1950, 1115)]))
 
     def test_a_button_of_a_hidden_dialog_does_not_count(self):
         self.window("Aceptar", "Otro", web=True)
