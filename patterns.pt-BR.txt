@@ -38,6 +38,7 @@ command_prefix=comando|instrução|instrucao
 enter=\b(enter|intro|entrar)\b|^\s*(?:confirmar|inter)\s*$
 tab=\b(tabulador|tab)\b
 escape=\b(escape|esc)\b
+menu_contexto=^\s*(?:abrir\s+)?(?:o\s+)?menu\s+(?:d[eo]\s+contexto|contextual)\s*$
 borrarpalabra=\bapagar\s+palavra(?!\s+(?:anterior|seguinte|pr[óo]xima))\b
 borraranteriorpalabra=\b(apagar\s+palavra\s+anterior|apagar\s+anterior\s+palavra)\b
 borrarsiguientepalabra=\b(apagar\s+palavra\s+seguinte|apagar\s+pr[óo]xima\s+palavra)\b
