@@ -52,7 +52,7 @@ def microfono():
         finally:
             audio.terminate()
     except ImportError:
-        return False, "falta PyAudio (requirements.txt de XULIA2)"
+        return False, "falta: pip install PyAudio"
     except OSError:
         return False, "Windows no tiene un micrófono predeterminado"
 
@@ -63,9 +63,9 @@ def disco():
     return libre >= hace_falta, f"{libre:.0f} GB libres; los cuatro modelos y la voz piden unos {hace_falta:.0f} GB"
 
 
-def modulo(nombre, paquete):
+def modulo(nombre, paquete, arreglo=None):
     hay = importlib.util.find_spec(nombre) is not None
-    return hay, 'instalado' if hay else f'falta: pip install {paquete}'
+    return hay, 'instalado' if hay else arreglo or f'falta: pip install {paquete}'
 
 
 def main():
@@ -73,7 +73,7 @@ def main():
     pruebas = [
         ('Python', (sys.version_info >= (3, 11) and sys.maxsize > 2**32, sys.version.split()[0])),
         ('Placa de vídeo', placa()), ('llama-server', llama()), ('Micrófono', microfono()), ('Disco', disco()),
-        ('Ventana (tkinter)', modulo('tkinter', 'tk')), ('Mandos de voz (Vosk)', modulo('vosk', 'vosk')),
+        ('Ventana (tkinter)', modulo('tkinter', '', 'falta: reinstala Python con «tcl/tk» marcado')), ('Mandos de voz (Vosk)', modulo('vosk', 'vosk')),
         ('Whisper', modulo('faster_whisper', 'faster-whisper')), ('Parakeet', modulo('onnx_asr', 'onnx-asr[cpu,hub]')),
         ('Modelos de Vosk', (all(os.path.isdir(os.path.join(RAIZ, 'models', m)) for m in
                                  ('vosk-model-small-pt-0.3', 'vosk-model-small-es-0.42')), 'carpeta models de XULIA2')),
