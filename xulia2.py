@@ -133,6 +133,7 @@ DEFAULT_PATTERNS = {
     "raton_cuadrante_dos": r"\brat[oó]n\s+cuadrante\s+(?:dos|2)\b",
     "raton_cuadrante_tres": r"\brat[oó]n\s+cuadrante\s+(?:tres|3)\b",
     "raton_cuadrante_cuatro": r"\brat[oó]n\s+cuadrante\s+(?:cuatro|4)\b",
+    "menu_contexto": r"^\s*(?:abrir\s+)?(?:el\s+)?men[uú]\s+(?:del?\s+contexto|contextual)\s*$",
     "menu": r"\b(?:men[uú]|menu)\s+(.+)",
     # Keypress commands
     "enter": r"\b(enter|intro|introducir|entrar)\b",
@@ -765,6 +766,8 @@ class VoiceControlAssistant:
             "enter": lambda m, t, n: (pyautogui.press('enter') or self.notify('Tecla Enter enviada') or True),
             "tab": lambda m, t, n: (pyautogui.press('tab') or self.notify('Tecla Tab enviada') or True),
             "escape": lambda m, t, n: (pyautogui.press('esc') or self.notify('Tecla Escape enviada') or True),
+            # Shift+F10: el menú del botón derecho de lo que está seleccionado, sin llevar el puntero. Sin aviso de Windows: podría cerrarlo
+            "menu_contexto": lambda m, t, n: (pyautogui.hotkey('shift', 'f10') or self.notify('Menú contextual', toast=False) or True),
             "backspace": lambda m, t, n: (pyautogui.press('backspace') or self.notify('Tecla Borrar enviada') or True),
             "delete": lambda m, t, n: (pyautogui.press('delete') or self.notify('Tecla Suprimir enviada') or True),
             # Letter-key mappings (city-like names -> single-letter key presses)
