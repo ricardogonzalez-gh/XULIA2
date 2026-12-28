@@ -938,7 +938,7 @@ class NumberOverlay:
         user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
         user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, user32.GetWindowLongW(hwnd, _GWL_EXSTYLE) | _NO_FOCUS_STYLE)
         self._draw(targets, hidden)
-        self.window.deiconify()
+        self.window.deiconify()   # y la sube: un menú abierto también es "siempre encima" y, si llegó después, los taparía
 
     def _draw(self, targets, hidden):
         if self.window is None or self.canvas is None:
@@ -1278,6 +1278,7 @@ CHECK_WAIT = 0.010        # s entre la 1ª y la 2ª pregunta del punto
 # basta para dejar el número. Con 1 se obtiene el comportamiento exacto de la 1.5.
 CONFIRM_ASKS = int(os.environ.get("XULIA2_CONFIRM_ASKS", "3"))
 CONFIRM_GAP = 0.015       # s entre una pregunta y su confirmación
+LEVELS_MAX = 200          # niveles que se sube: la página de Word en internet tiene 41. Solo corta un árbol en bucle
 CHECK_CAP = 8.0           # s: tope de la comprobación de fondo
 LAYERS_CAP = 0.7          # s: tope de las capas (antes de dibujar)
 OVERLAP_CAP = 1.2         # s: tope de las superposiciones (antes de dibujar)
@@ -1343,14 +1344,14 @@ class PrecisePoint:
         if not hit:
             return "ERROR"
         a = hit
-        for _ in range(30):
+        for _ in range(LEVELS_MAX):
             if not a:
                 break
             if self.uia.CompareElements(a, element):
                 return "OK"
             a = self.walker.GetParentElement(a)
         b = self.walker.GetParentElement(element)
-        for _ in range(30):
+        for _ in range(LEVELS_MAX):
             if not b:
                 break
             if self.uia.CompareElements(b, hit):
