@@ -32,6 +32,7 @@ def make_assistant():
     assistant.running = assistant.active = True
     assistant.dictation_mode = assistant.spell_mode = assistant.button_mode = False
     assistant.pending_accent = assistant._pending_repeat = assistant.mouse_direction = assistant.icon = None
+    assistant._scroller = mock.Mock(direction=None)
     assistant.silenced_until = assistant._google_down_until = 0
     assistant._mic_failed = assistant._mouse_held = False
     assistant.mic_index = None

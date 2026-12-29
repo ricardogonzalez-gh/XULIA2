@@ -53,6 +53,7 @@ def assistant(language):
     result.active = True
     result.dictation_mode = result.spell_mode = result.button_mode = result._single_shift = False
     result._pending_repeat = result._panel_last = result._correction_window = None
+    result._scroller = mock.Mock(direction=None)
     result.grid = mock.Mock(visible=False)
     result.notify = mock.Mock(return_value=None)
     result._spell_allowed = {"alicante", "roma", "espacio"}

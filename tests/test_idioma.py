@@ -53,7 +53,7 @@ class Phrases(unittest.TestCase):
                 self.assertEqual(command(phrase), expected)
 
     def test_talk_does_not_change_the_mode_or_delete(self):
-        for phrase in ('precisamos ativar o sistema amanhã', 'obrigado pela ajuda', 'silenciar som', 'foi um erro grave',
+        for phrase in ('precisamos ativar o sistema amanhã', 'obrigado pela ajuda', 'silenciar a televisão', 'foi um erro grave',
                        'ela viajou para roma', 'esse é o único problema', 'a última frase do livro'):
             with self.subTest(phrase):
                 self.assertIsNone(command(phrase))

@@ -47,6 +47,8 @@ from numbered_buttons import NumberedButtons, spoken_number
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
+from text_editing import TextEditor
+import everyday
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -457,6 +459,9 @@ class VoiceControlAssistant:
         # Manual shift hold (pulsar selección)
         self._shift_down = False
         self._pending_repeat = None
+        self._scroller = everyday.PageScroller()
+        self._snapper = everyday.WindowSnapper()
+        self._editor = TextEditor(pyautogui)
         # None makes SpeechRecognition use the operating system's default input.
         self.mic_index = None
         self.commands = self._build_command_patterns()
@@ -808,10 +813,24 @@ class VoiceControlAssistant:
             "teclaespacio": lambda m, t, n: (self._handle_letter(' ') or True),
             # Numeric key handler (delegates to _handle_tecla_numero)
             "tecla_numero": self._handle_tecla_numero,
-            "borrarpalabra": self._handle_borrar_palabra,
+            "borrarpalabra": lambda m, t, n: self._delete_text("words"),
             "borraranteriorpalabra": self._handle_borrar_anterior_palabra,
-            "borrarsiguientepalabra": self._handle_borrar_siguiente_palabra,
-            "borrarlinea": self._handle_borrar_linea,
+            "borrarsiguientepalabra": lambda m, t, n: self._delete_text("words", ahead=True),
+            "borrarlinea": lambda m, t, n: self._delete_text("lines"),
+            "suprimir_linea": lambda m, t, n: self._delete_text("lines", ahead=True),
+            "borrar_parrafo": lambda m, t, n: self._delete_text("paragraphs"),
+            "suprimir_parrafo": lambda m, t, n: self._delete_text("paragraphs", ahead=True),
+            "borrar_varios": lambda m, t, n: self._delete_text(m.lastgroup, m["count"]),
+            "suprimir_varios": lambda m, t, n: self._delete_text(m.lastgroup, m["count"], ahead=True),
+            # Órdenes de todos los días (everyday.py), con los nombres y la acción de la versión 1.5
+            **{order: (lambda m, t, n, order=order: self._send_shortcut(order)) for order in everyday.SHORTCUTS},
+            "aplicar_formato": lambda m, t, n: self._send_shortcut(m.lastgroup),
+            "copiar_pantalla": lambda m, t, n: self._copy_screen(),
+            "desplazar_abajo": lambda m, t, n: self._scroll("down"),
+            "desplazar_arriba": lambda m, t, n: self._scroll("up"),
+            "desplazar_parar": lambda m, t, n: (self._scroller.stop() or True),
+            "cancelar": lambda m, t, n: self._cancel(),
+            "salir_xulia": lambda m, t, n: self._leave(),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -874,6 +893,8 @@ class VoiceControlAssistant:
             "raton_mantener": lambda m, t, n: (self._mouse_hold() or True),
             "raton_parar": lambda m, t, n: (self._mouse_release_all_and_stop() or True),
             "raton_levantar": lambda m, t, n: (self._mouse_release_left() or True),
+            "raton_arrastrar": lambda m, t, n: (setattr(self, 'mouse_direction', None) or self._mouse_hold() or True),
+            "raton_soltar": lambda m, t, n: (setattr(self, 'mouse_direction', None) or self._mouse_release_left() or True),
             # modifier and caps handlers
             "mayusculas": lambda m, t, n: (self._enable_shift_lock() or True),
             "fin_mayusculas": lambda m, t, n: (self._disable_shift_lock() or True),
@@ -904,8 +925,10 @@ class VoiceControlAssistant:
             "ventana_normal": lambda m, t, n: (self._restore_window() or True),
             "cerrar_ventana": lambda m, t, n: (self._close_window() or True),
             "cerrar_aplicacion": lambda m, t, n: (self._close_application() or True),
-            "ventana_derecha": lambda m, t, n: (self._snap_window_right() or True),
-            "ventana_izquierda": lambda m, t, n: (self._snap_window_left() or True),
+            "ventana_derecha": lambda m, t, n: self._snap_window("right"),
+            "ventana_izquierda": lambda m, t, n: self._snap_window("left"),
+            "ventana_arriba": lambda m, t, n: self._snap_window("up"),
+            "ventana_abajo": lambda m, t, n: self._snap_window("down"),
             # Quick app launches
             "ejecutar_editor": lambda m, t, n: (self._exec_word() or True),
             "ejecutar_navegador": lambda m, t, n: (self._exec_browser() or True),
@@ -991,7 +1014,9 @@ class VoiceControlAssistant:
         self._repeatable_command_keys = {
             'enter', 'tab', 'escape', 'backspace', 'delete',
             'tecla_numero', 'borrarpalabra', 'borraranteriorpalabra',
-            'borrarsiguientepalabra', 'borrarlinea',
+            'borrarsiguientepalabra', 'borrarlinea', 'suprimir_linea',
+            'deshacer', 'rehacer', 'navegar_atras', 'navegar_adelante',
+            'ampliar_pantalla', 'reducir_pantalla', 'subir_volumen', 'bajar_volumen',
             'cursor_up', 'cursor_down', 'cursor_left', 'cursor_right',
             'home', 'end', 'page_next', 'page_prev', 'first_page', 'last_page',
             'next_word', 'prev_word', 'next_tab', 'prev_tab',
@@ -1052,8 +1077,10 @@ class VoiceControlAssistant:
         )
         # fichas por orden de importancia: lo que sigue "armado" y afectará a lo próximo que se haga
         chips = []
-        if getattr(self, '_pending_repeat', None):
+        if self._armed_repeat():
             chips.append(("×%d" % self._pending_repeat, True, PANEL_AMARILLO))
+        if self._scroller.direction:
+            chips.append((texts_for(self.language)['scroll'] + {'up': " ↑", 'down': " ↓"}[self._scroller.direction], True, PANEL_AMARILLO))
         if getattr(self, 'mouse_direction', None):
             chips.append((texts_for(self.language)['mouse'], True, PANEL_AMARILLO))
         for flag, label in (('_ctrl_down', 'Ctrl'), ('_alt_down', 'Alt'), ('_altgr_down', 'AltGr')):
@@ -1130,6 +1157,9 @@ class VoiceControlAssistant:
     _TAKES_NAME = ('button', 'menu', 'click_button')   # "botón guardar": tras la regla viene un nombre libre
     MAX_NAME_WORDS = 6
     MAX_SEQUENCE_WORDS = 8
+    _TIMES_AFTER = re.compile(r"(?P<order>.+?)\s+(?P<count>\w+(?:\s+[ey]\s+\w+)?)\s+ve(?:ces|zes)", re.I)   # "abajo tres veces"
+    MAX_TIMES = 20
+    REPEAT_SECONDS = 10    # lo que espera "tres veces" a que se diga la tecla
 
     def _whole_commands(self, text, keys=None):
         """Genera (clave, match, frase) de las reglas con acción que casan con la frase entera, por orden."""
@@ -1156,6 +1186,11 @@ class VoiceControlAssistant:
         if not 2 <= len(words) <= self.MAX_SEQUENCE_WORDS:
             return []
         allowed = self._repeatable_command_keys if keys is None else self._repeatable_command_keys & set(keys)
+        times = self._TIMES_AFTER.fullmatch(" ".join(words))
+        count = number_from_words(times["count"]) if times else None
+        if count:
+            command = next(self._whole_commands(times["order"], allowed), None)
+            return [command] * min(count, self.MAX_TIMES) if command else []
         found = []
         while words:
             for size in range(len(words), 0, -1):
@@ -1176,29 +1211,33 @@ class VoiceControlAssistant:
 
     def _spell_keys(self):
         """Las reglas que valen en el modo deletrear, con las claves tal como están en el archivo."""
-        allowed = set(self._spell_allowed) | {'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones'}
+        allowed = set(self._spell_allowed) | {'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones', 'cancelar'}
         plain = str.maketrans({' ': None, 'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ñ': 'n'})
         return {key for key in self.commands if key in allowed or key.translate(plain) in allowed}
 
     def _handle_repeat_count(self, match, text, normalized):
-        """Store the one-shot repeat count from a 'por N' command."""
+        """Guarda para la tecla siguiente las veces de "por tres" o "tres veces"."""
         number_words = {
             'uno': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
             'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10,
         }
         number_words.update(NUMEROS_PT)
         token = match.group(0) if match else normalized
-        token = re.sub(r'^.*?\bpor\s+', '', token, flags=re.I).strip().lower()
+        token = re.sub(r'^.*?\bpor\s+|\s+ve(?:ces|zes)\s*$', '', token, flags=re.I).strip().lower()
         count = int(token) if token.isdigit() else number_words.get(token)
         if count is None or not 1 <= count <= 10:
             return False
-        self._pending_repeat = count
+        self._pending_repeat, self._repeat_until = count, time.time() + self.REPEAT_SECONDS
         self.notify(f'Repetición preparada: {count}', toast=False)
         return True
 
+    def _armed_repeat(self):
+        """Las veces pendientes, si no caducaron: no pueden multiplicar una tecla dicha minutos después."""
+        return self._pending_repeat if self._pending_repeat and time.time() < self._repeat_until else None
+
     def _dispatch_command_handler(self, key, handler, match, text, normalized):
         """Run a command, applying a pending repeat only to key/symbol commands."""
-        pending = self._pending_repeat
+        pending = self._armed_repeat()
         self._pending_repeat = None
         repeat_count = pending if pending and key in self._repeatable_command_keys else 1
         if pending and repeat_count == 1 and key not in self._repeatable_command_keys:
@@ -1206,6 +1245,8 @@ class VoiceControlAssistant:
 
         if key in self._CLOSES_GRID and self.grid.visible:
             self.grid.hide()   # otro modo: los números que se digan ya no son casillas
+        if key in self._CLOSES_GRID or key == "grid_show":
+            self._scroller.stop()   # numerar o escribir con la página andando no tiene sentido
         handled = False
         for _ in range(repeat_count):
             handled = handler(match, text, normalized)
@@ -1348,6 +1389,7 @@ class VoiceControlAssistant:
         inservible para cualquiera (y para el siguiente programa que controle el equipo).
         """
         self.mouse_direction = None
+        self._scroller.stop()
         for flag, key in (('_ctrl_down', 'ctrl'), ('_alt_down', 'alt'), ('_shift_down', 'shift'), ('_single_shift', 'shift')):
             if getattr(self, flag, False):
                 try:
@@ -1683,7 +1725,7 @@ class VoiceControlAssistant:
             return None
         if not handled:
             return False
-        self._panel_last = (time.time(), heard, 'done')
+        self._panel_last = (time.time(), heard, 'failed' if handled == 'failed' else 'done')
         # "una mayúscula" vale para lo siguiente que se haga
         if getattr(self, '_single_shift', False) and key != 'una_mayuscula' and not getattr(self, 'spell_mode', False):
             try:
@@ -2479,6 +2521,7 @@ class VoiceControlAssistant:
                 pass
             # stop directional movement
             self.mouse_direction = None
+            self._scroller.stop()
             self.notify('Ratón detenido y botones liberados', toast=False)
         except Exception as e:
             print('Error en _mouse_release_all_and_stop:', e)
@@ -2821,6 +2864,7 @@ class VoiceControlAssistant:
 
     def _handle_copy(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, use normal clipboard (Ctrl+C) and do not store in slots
             if not slot_token:
@@ -2853,6 +2897,7 @@ class VoiceControlAssistant:
 
     def _handle_cut(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, perform normal cut (Ctrl+X) and do not store in slots
             if not slot_token:
@@ -2885,6 +2930,7 @@ class VoiceControlAssistant:
 
     def _handle_paste(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, perform normal paste from system clipboard
             if not slot_token:
@@ -3096,18 +3142,68 @@ class VoiceControlAssistant:
             traceback.print_exc()
             return False
 
-    def _handle_borrar_palabra(self, match, text, normalized):
-        try:
-            # Select the word around the cursor and delete it.
-            pyautogui.hotkey("ctrl", "left")
-            time.sleep(0.03)
-            pyautogui.hotkey("ctrl", "shift", "right")
-            time.sleep(0.03)
-            pyautogui.press("delete")
-            self.notify("Palabra actual borrada")
-            return True
-        except Exception:
-            return False
+    # --- Órdenes de todos los días (everyday.py y text_editing.py) ---
+    def _end_selection(self):
+        """Suelta el Shift de "pulsar selección": con él pulsado, Ctrl+C sería Ctrl+Shift+C. Lo seleccionado se queda."""
+        if getattr(self, '_shift_down', False):
+            self._release_shift()
+
+    def _delete_text(self, unit, count=1, ahead=False):
+        """Borra palabras, líneas o párrafos: `unit` es el método de TextEditor."""
+        if isinstance(count, str):
+            count = int(count) if count.isdigit() else number_from_words(count)
+            if not count:
+                return False
+        self._end_selection()
+        done = getattr(self._editor, unit)(count, ahead)
+        if done is None:
+            self.notify("Aquí no puedo saber dónde acaba el párrafo: no borré nada")
+            return 'failed'
+        self.notify("Borrado" if done else "No había nada que borrar", toast=False)
+        return True
+
+    def _send_shortcut(self, order):
+        program = everyday.foreground_program()
+        keys = everyday.shortcut_for(order, program, everyday.word_language() if program == "winword.exe" else "")
+        if keys is None:
+            self.notify("Ese atajo aquí haría otra cosa: no lo envié")
+            return 'failed'
+        self._end_selection()
+        for _ in range(everyday.REPEATED.get(order, 1)):
+            pyautogui.hotkey(*keys)
+        return True
+
+    def _scroll(self, direction):
+        self._scroller.start(direction)
+        self.notify("La página anda sola: di «cancelar» para pararla", toast=False)
+        return True
+
+    def _copy_screen(self):
+        everyday.copy_screen()
+        self.notify("Pantalla copiada", toast=False)
+        return True
+
+    def _snap_window(self, side):
+        return True if self._snapper.snap(side) else 'failed'
+
+    def _cancel(self):
+        """"cancelar" fuera de los modos que ya lo atienden: para y suelta todo lo que siga en marcha.
+        No pulsa Escape (eso se pide con "escape"), salvo con algo a medio arrastrar: soltarlo lo dejaría caer."""
+        if getattr(self, '_mouse_held', False):
+            pyautogui.press('esc')
+        self._release_inputs()
+        self._pending_repeat = self.pending_accent = None
+        self.spell_mode = False
+        self._update_tray_icon()
+        self.notify("Cancelado", toast=False)
+        return True
+
+    def _leave(self):
+        """"salir de xulia": sin esto, cerrar el programa exigía un clic."""
+        self.notify("Cerrando XULIA2")
+        self._say('closing')
+        self.speaker.finish()
+        self.stop()
 
     def _handle_borrar_anterior_palabra(self, match, text, normalized):
         try:
@@ -3118,19 +3214,6 @@ class VoiceControlAssistant:
             time.sleep(0.03)
             pyautogui.press("delete")
             self.notify("Palabra anterior borrada")
-            return True
-        except Exception:
-            return False
-
-    def _handle_borrar_siguiente_palabra(self, match, text, normalized):
-        try:
-            # Use platform-standard forward word-delete shortcut
-            pyautogui.hotkey("ctrl", "right")
-            time.sleep(0.03)
-            pyautogui.hotkey("ctrl", "shift", "right")
-            time.sleep(0.03)
-            pyautogui.press("delete")
-            self.notify("Siguiente palabra borrada")
             return True
         except Exception:
             return False
@@ -3155,16 +3238,6 @@ class VoiceControlAssistant:
             return True
         except Exception as exc:
             print('Error al seleccionar línea:', exc)
-            return False
-
-    def _handle_borrar_linea(self, match, text, normalized):
-        try:
-            pyautogui.press("home")
-            pyautogui.hotkey("shift", "end")
-            pyautogui.press("delete")
-            self.notify("Línea borrada")
-            return True
-        except Exception:
             return False
 
     # --- Window and app helpers ---
@@ -3386,6 +3459,9 @@ class VoiceControlAssistant:
 
     def _restore_window(self):
         try:
+            if self._snapper.restore():
+                self.notify('Ventana en su sitio', toast=False)
+                return True
             hwnd = ctypes.windll.user32.GetForegroundWindow()
             if hwnd:
                 SW_RESTORE = 9
@@ -3419,24 +3495,6 @@ class VoiceControlAssistant:
             return True
         except Exception as e:
             print('Error en _close_application:', e)
-            return False
-
-    def _snap_window_left(self):
-        try:
-            pyautogui.hotkey('winleft', 'left')
-            self.notify('Ventana a la izquierda')
-            return True
-        except Exception as e:
-            print('Error en _snap_window_left:', e)
-            return False
-
-    def _snap_window_right(self):
-        try:
-            pyautogui.hotkey('winleft', 'right')
-            self.notify('Ventana a la derecha')
-            return True
-        except Exception as e:
-            print('Error en _snap_window_right:', e)
             return False
 
     # --- Quick exec helpers ---

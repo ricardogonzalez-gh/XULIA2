@@ -33,6 +33,7 @@ EVENTS = {
         'dictation_off': "Dictado apagado",
         'no_buttons': "Nada que numerar aquí",
         'mic_error': "Micrófono no disponible",
+        'closing': "Hasta luego",
     },
     'pt': {
         'activated': "Ativada",
@@ -42,6 +43,7 @@ EVENTS = {
         'dictation_off': "Ditado desligado",
         'no_buttons': "Nada para numerar aqui",
         'mic_error': "Microfone indisponível",
+        'closing': "Até logo",
     },
 }
 _PRIMARY_LANGUAGE = {'pt': 0x16, 'es': 0x0A}   # id de idioma primario de Windows
@@ -174,6 +176,12 @@ class Speaker:
     def stop(self):
         self.enabled = False
         self._queue.put(None)
+
+    def finish(self, timeout=3):
+        """Como stop(), pero deja terminar lo que se está diciendo."""
+        self.stop()
+        if self._thread is not None:
+            self._thread.join(timeout)
 
     # --- hilo de voz ---
     def _ensure_thread(self):

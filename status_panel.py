@@ -60,7 +60,7 @@ TEXTS = {
                     "los números vuelven para el siguiente · «cancelar» sale", "di el número"),
         'inactive': ("DESACTIVADA", "No ejecuto comandos", "Di «activar» para volver", "di «activar»"),
         'paused': ("EN PAUSA", "Silencio temporal", "Después quedará desactivada: di «activar»", "en pausa"),
-        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
+        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN", 'scroll': "PÁGINA",
         'inactive_state': "desactivada", 'paused_state': "en pausa",
     },
     'pt': {
@@ -76,7 +76,7 @@ TEXTS = {
                     "os números voltam para o próximo · «cancelar» sai", "diga o número"),
         'inactive': ("DESATIVADA", "Não executo comandos", "Diga «ativar» para voltar", "diga «ativar»"),
         'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica desativada: diga «ativar»", "em pausa"),
-        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
+        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE", 'scroll': "ROLANDO",
         'inactive_state': "desativada", 'paused_state': "em pausa",
     },
 }
