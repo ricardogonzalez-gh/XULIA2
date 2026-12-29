@@ -27,6 +27,7 @@ def make_assistant():
     assistant.active = True
     assistant.dictation_mode = assistant.spell_mode = assistant.button_mode = False
     assistant.pending_accent = assistant._pending_repeat = assistant.mouse_direction = assistant.icon = None
+    assistant._scroller = mock.Mock(direction=None)
     assistant.grid = xulia2.GridOverlay()
     assistant.grid.configure_tk(Queue(), lambda: None)
     assistant.messages, assistant.moves, assistant.written = [], [], []

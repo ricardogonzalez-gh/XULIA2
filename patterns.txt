@@ -13,13 +13,51 @@ language=es-ES
 # Selección de idioma para Vosk (ej: es, es-ES, pt)
 vosk_language=es
 
-dictation_off=\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b
+# Órdenes de todos los días, traídas de la versión 1.5 (ver everyday.py y text_editing.py)
+cancelar=^\s*(?:cancelar(?:\s+modo)?)\s*$
+deshacer=^\s*(?:deshacer)\s*$
+rehacer=^\s*(?:rehacer)\s*$
+seleccionar_todo=^\s*(?:seleccionar\s+todo)\s*$
+guardar=^\s*(?:guardar\s+(?:el\s+)?archivo)\s*$
+buscar_texto=^\s*(?:buscar\s+(?:el\s+)?texto)\s*$
+nueva_solapa=^\s*(?:nueva\s+(?:solapa|pesta[ñn]a))\s*$
+cerrar_solapa=^\s*(?:cerrar\s+(?:la\s+)?(?:solapa|pesta[ñn]a))\s*$
+reabrir_solapa=^\s*(?:reabrir\s+(?:la\s+)?(?:solapa|pesta[ñn]a))\s*$
+actualizar_pagina=^\s*(?:actualizar\s+(?:la\s+)?p[áa]gina)\s*$
+navegar_atras=^\s*(?:navegar\s+(?:hacia\s+)?atr[áa]s)\s*$
+navegar_adelante=^\s*(?:navegar\s+(?:hacia\s+)?adelante)\s*$
+barra_direccion=^\s*(?:barra\s+de\s+direcci(?:[óo]n|ones))\s*$
+ampliar_pantalla=^\s*(?:ampliar\s+(?:la\s+)?pantalla)\s*$
+reducir_pantalla=^\s*(?:reducir\s+(?:la\s+)?pantalla)\s*$
+tamano_original=^\s*(?:tama[ñn]o\s+original)\s*$
+pegar_sin_formato=^\s*(?:pegar\s+sin\s+formato)\s*$
+copiar_pantalla=^\s*(?:copiar\s+(?:la\s+)?pantalla)\s*$
+ejecutar_windows=^\s*(?:windows\s+ejecutar)\s*$
+aplicar_formato=^\s*(?:aplicar\s+(?:(?P<negrita>negrita)|(?P<cursiva>cursiva)|(?P<subrayar>subrayado)))\s*$
+subir_volumen=^\s*(?:(?:subir|aumentar)\s+(?:el\s+)?volumen)\s*$
+bajar_volumen=^\s*(?:(?:bajar|disminuir)\s+(?:el\s+)?volumen)\s*$
+silenciar_sonido=^\s*(?:silenciar\s+(?:el\s+)?sonido)\s*$
+desplazar_abajo=^\s*(?:desplazar\s+(?:hacia\s+)?abajo)\s*$
+desplazar_arriba=^\s*(?:desplazar\s+(?:hacia\s+)?arriba)\s*$
+desplazar_parar=^\s*(?:parar\s+desplazamiento)\s*$
+ventana_arriba=^\s*(?:ventana\s+arriba)\s*$
+ventana_abajo=^\s*(?:ventana\s+abajo)\s*$
+raton_arrastrar=^\s*(?:(?:rat[óo]n|cursor)\s+arrastrar)\s*$
+raton_soltar=^\s*(?:(?:rat[óo]n|cursor)\s+soltar)\s*$
+borrar_varios=^\s*(?:borrar\s+(?P<count>\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[ée]is|diecisiete|dieciocho|diecinueve|veinte)\s+(?:(?P<words>palabras?)|(?P<lines>l[íi]neas?)|(?P<paragraphs>p[áa]rrafos?)))\s*$
+suprimir_varios=^\s*(?:suprimir\s+(?P<count>\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[ée]is|diecisiete|dieciocho|diecinueve|veinte)\s+(?:(?P<words>palabras?)|(?P<lines>l[íi]neas?)|(?P<paragraphs>p[áa]rrafos?)))\s*$
+borrar_parrafo=^\s*(?:borrar\s+(?:el\s+)?p[áa]rrafo)\s*$
+suprimir_parrafo=^\s*(?:suprimir\s+(?:el\s+)?p[áa]rrafo)\s*$
+suprimir_linea=^\s*(?:suprimir\s+(?:la\s+)?l[íi]nea)\s*$
+salir_xulia=^\s*(?:salir\s+de\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia))\s*$
+
+dictation_off=\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b|^\s*cancelar(?:\s+el)?\s+dictado\s*$
 dictation_on=\b(modo dictado|modo ditado)\b
-grid_show=\b(mostrar rejilla|mostrar grade|abrir rejilla|abrir grade)\b
+grid_show=\b(mostrar rejilla|mostrar grade|abrir rejilla|abrir grade)\b|^\s*(?:rejilla)\s*$
 grid_hide=\b(ocultar rejilla|fechar grade|cerrar rejilla|cerrar grade)\b
 buttons_show=(?:\b(?:mostrar botones|mostrar bot[oó]nes|ense[nñ]ar botones|buttons show|show buttons)\b|^\s*bot[oóõ](?:nes|es)\s*$)
 hide_help=\b(ocultar ayuda|cerrar ayuda|ocultar la ayuda|cerrar la ayuda)\b
-help=\b(ayuda|comandos|lista de comandos|ajuda|mostrar ayuda)\b
+help=\b(ayuda|comandos|mostrar comandos|lista de comandos|ajuda|mostrar ayuda)\b
 correct_last=\b(corregir( la)? última frase|corrigir( a)? última frase|borrar( la)? última frase|eliminar( la)? última frase)\b
 correct_word=\b(?:corregir\s+palabra|corrigir\s+palavra)\s+(\d{1,2}|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|dieciséis|diecisiete|dieciocho|diecinueve|veinte|veintiuno|veintidos|veintidós|veintitres|veintitrés|veinticuatro|veinticinco|veintiseis|veintiséis|veintisiete|veintiocho|veintinueve|treinta)\b
 raton_pulsar_derecho=\b(rat[oó]n\s+pulsar\s+(derecho|bot[oó]n\s+derecho)|clique dereito)\b
@@ -35,7 +73,7 @@ mouse_right=\b(rat[oó]n\s+derecha|mouse\s+para\s+a\s+direita|mouse\s+direita)\b
 mouse_stop=\b(rat[oó]n\s+parado|parar\s+mouse|mouse parar)\b
 mouse_show=\b(rat[oó]n\s+mostrar|mostrar\s+(?:el\s+)?rat[oó]n|mostrar\s+cursor)\b
 mouse_hide=\b(rat[oó]n\s+ocultar|ocultar\s+(?:el\s+)?rat[oó]n|ocultar\s+cursor)\b
-por_repeticiones=\bpor\s+(?:uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9]|10)\b
+por_repeticiones=\bpor\s+(?:uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[1-9]|10)\b|^\s*(?:(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|[2-9]|10)\s+veces)\s*$
 button=\b(?:bot[oó]n|bot[oó]es|botao|button)\s+(.+)
 menu=\b(?:opci[oó]n men[uú])\s+(.+)
 # Selección de idioma para Vosk (ej: es, es-ES, pt)
@@ -48,7 +86,7 @@ escape=\b(escape|esc)\b
 menu_contexto=^\s*(?:abrir\s+)?(?:el\s+)?men[uú]\s+(?:del?\s+contexto|contextual)\s*$
 borrarpalabra=\b(borrar\s*palabra|borrarpalabra|apagar palavra)\b
 borraranteriorpalabra=\b(borrar\s*anterior\s*palabra|borrar-anterior-palabra|borraranteriorpalabra|apagar anterior palavra)\b
-borrarsiguientepalabra=\b(borrar\s*siguiente\s*palabra|borrarsiguientepalabra|apagar próxima palavra)\b
+borrarsiguientepalabra=\b(borrar\s*siguiente\s*palabra|borrar\s*palabra\s*siguiente|borrarsiguientepalabra|apagar próxima palavra)\b|^\s*(?:suprimir\s+palabra)\s*$
 borrarlinea=\b(borrar\s*l[íi]nea|borrarlinea|apagar linha)\b
 backspace=\b(?:retroceso|backspace|eliminar|excluir|apagar|borrar(?!\s*(?:palabra|siguiente\s*palabra|l[íi]nea|ultima\s+frase|última\s+frase|frase)))\b
 delete=\b(suprimir|delete)\b
@@ -113,7 +151,7 @@ raton_despacio=\b(rat[oó]n\s+despacio|máis lento)\b
 raton_diagonal_dos=\brat[oó]n\s+diagonal\s+dos\b
 raton_diagonal_tres=\brat[oó]n\s+diagonal\s+tres\b
 raton_diagonal_cuatro=\brat[oó]n\s+diagonal\s+cuatro\b
-raton_diagonal=\brat[oó]n\s+diagonal\b
+raton_diagonal=\brat[oó]n\s+diagonal(?:\s+(?:uno|1))?\b
 raton_centro=\b(rat[oó]n\s+centro|mover centro)\b
 raton_cuadrante_dos=\brat[oó]n\s+cuadrante\s+(?:dos|2)\b
 raton_cuadrante_tres=\brat[oó]n\s+cuadrante\s+(?:tres|3)\b
@@ -154,18 +192,18 @@ levantar_control=\b(liberar control|levantar\s*control|soltar\s*control|liberar\
 levantar_alternativo_grafico=\b(levantar menu gráfico|levantar\s*alternativo\s*gr[aá]fico|soltar\s*altgr|liberar\s*altgr)\b
 levantar_alternativo=\b(liberar menu|levantar\s*alternativo|soltar\s*alt|liberar\s*alt)\b
 alternativo_grafico=\b(pressionar menu gráfico|alternativo\s*gr[aá]fico|altgr|altgr|alt\s*gr)\b
-alternativo=\b(pressionar menu|alternativo|pulsar\s*alt|mantener\s*alt)\b
+alternativo=\b(pressionar menu|(?:pulsar\s*)?alternativo|pulsar\s*alt|mantener\s*alt)\b
 
 # Selection hold/release (Shift)
-pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*seleccion|mantener\s*selecci[oó]n|mantener\s*seleccion|pulsar\s*shift|mantener\s*shift)\b
-levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b
+pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*seleccion|mantener\s*selecci[oó]n|mantener\s*seleccion|pulsar\s*shift|mantener\s*shift)\b|^\s*(?:selecci[óo]n)\s*$
+levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b|^\s*(?:(?:parar|fin)\s+selecci[óo]n)\s*$
 
-activate=\b(activar|ativar)\b
-deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b
+activate=\b(?:xulia\s+)?(activar|ativar)\b|^\s*(?:(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+despertar)\s*$
+deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b|^\s*(?:(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+dormir)\s*$
 pause=\b(pausar|silenciar|temporalmente|deshabilitar temporalmente|desativar temporariamente)\b
 
 # Spelling mode activation
-salir_modo_deletrear=\b(salir del modo deletrear|salir modo deletrear|salir del modo deletrear)\b
+salir_modo_deletrear=\b(salir del modo deletrear|salir modo deletrear)\b|^\s*(?:listo|terminar|finalizar)\s*$
 modo_deletrear=\b(modo deletrear|modo deletrear)\b
 
 # Spelling single-letter commands (no 'tecla' prefix) - map to letters
@@ -217,9 +255,9 @@ arroba=\barroba\b
 porcentaje=\b(porcentaje|porcentagem)\b
 sostenido=\b(sostenido|sustenido)\b
 euro=\beuro\b
-mayorque=\b(mayor|maior)\b
-menorque=\b(menor|menor)\b
-iguala=\bigual\b
+mayorque=\b(?:mayor|maior)(?:\s*que)?\b
+menorque=\bmenor(?:\s*que)?\b
+iguala=\bigual(?:\s*a)?\b
 ampersan=\bampersand\b
 abrirexclamacion=\babrir exclamaci[oó]n|abrirexclamacion|exclamação\b
 cerrarexclamacion=\bcerrar exclamaci[oó]n|cerrarexclamacion\b
@@ -291,11 +329,38 @@ tecla_numero=\btecla\s*(\d{1,2}|cero|zero|uno|um|dos|dois|tres|três|cuatro|quat
 
 open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicación|abrir aplicação)\b
 
-# Reemplazos para modo dictado: formato <regex> => <reemplazo>
-# Ejemplo: 'punto' convertido a '.'
-# El separador lleva espacios: "punto=>." se leía como la orden `punto` y la dejaba sin efecto
-\s*\bpunto\b(?!\s+(?:de|del|y)\b) => .
-
-# Palabra que desactiva las sustituciones cuando se coloca antes de la frase.
-# Puedes cambiarla aquí, por ejemplo: literal_word=literal
-#literal_word=literal
+# Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
+# {intro} pulsa la tecla y solo vale si la frase son solo órdenes; {solo} exige lo mismo sin pulsar nada;
+# {mayúscula} es para la palabra siguiente.
+\bcoma\b => ,
+\bpunto\s+y\s+coma\b => ;
+\bdos\s+puntos\b => :
+\bpunto\s+(?:final|y\s+seguido)\b => .
+# "punto" a secas, solo al final y si no es la palabra: "ese es el punto", "a punto", "punto de vista"
+(?<!\bel )(?<!\bun )(?<!\bal )(?<!\bdel )(?<!\ben )(?<!\ba )(?<!\bqué )(?<!\bcierto )(?<!\bmismo )(?<!\bese )(?<!\beste )(?<!\baquel )(?<!\bpor )(?<!\bsu )(?<!\bmi )\bpunto\b(?=\s*$) => .
+\bpuntos\s+suspensivos\b => ...
+\babrir\s+(?:signo\s+de\s+)?interrogaci[óo]n\b => ¿
+\b(?:(?:cerrar\s+)?(?:signo\s+de\s+)?interrogaci[óo]n|cerrar\s+interrogaci[óo]n)(?=\s*$|\s+abrir\b)|\bcerrar\s+interrogaci[óo]n\b => ?
+\babrir\s+(?:signo\s+de\s+)?exclamaci[óo]n\b => ¡
+\bcerrar\s+(?:signo\s+de\s+)?exclamaci[óo]n\b|\b(?:signo\s+de\s+)?exclamaci[óo]n(?=\s*$) => !
+\babrir\s+par[ée]ntesis\b => (
+\bcerrar\s+par[ée]ntesis\b => )
+\babrir\s+corchetes?\b => [
+\bcerrar\s+corchetes?\b => ]
+\babrir\s+llaves?\b => {
+\bcerrar\s+llaves?\b => }
+(?<!\bentre )\bcomillas\b => '"'
+\bgui[óo]n\b(?!\s+de\b) => {solo}-
+\bsigno\s+(?:de\s+)?arroba\b => @
+\bsigno\s+(?:de\s+)?porcentaje\b => %
+\bsigno\s+(?:de\s+)?barra\b => /
+\bsigno\s+(?:de\s+)?menos\b => -
+\bsigno\s+(?:de\s+)?m[áa]s\b => +
+\bsigno\s+(?:de\s+)?igual\b => =
+\bsigno\s+(?:de\s+)?d[óo]lar\b => $
+\bsigno\s+(?:de\s+)?euro\b => €
+\b(?:(?:letra|una)\s+)?may[úu]sculas?\s+(?=\w) => {mayúscula}
+\bespacio\b => "{solo} "
+\bconfirmar\b => {intro}
+\bnueva\s+l[íi]nea\b => {intro}{intro}
+\b(?:punto\s+y\s+aparte|nuevo\s+p[áa]rrafo|p[áa]rrafo\s+nuevo)\b => .{intro}{intro}

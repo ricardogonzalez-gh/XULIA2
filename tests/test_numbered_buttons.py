@@ -552,6 +552,27 @@ class Completing(unittest.TestCase):
             time.sleep(0.15)
             self.assertEqual(self.reads, before, "ya está quieta: no se lee más")
 
+    def test_numbering_again_during_a_reading_is_not_an_error(self):
+        """Se dice "botones" otra vez mientras el seguimiento lee: los números vacantes ya son los de la otra numeración."""
+        said, again, collect = [], [], nb.collect_targets
+        self.buttons.log = said.append
+
+        def collect_and_renumber(hwnd, quick=False):
+            answer = collect(hwnd, quick)
+            if not quick and self.drawn and not again:
+                again.append(True)
+                self.screen = self.row(2, y=500)
+                self.buttons.show()
+            return answer
+        self.screen = self.row(6)
+        with mock.patch.object(nb, "collect_targets", collect_and_renumber):
+            self.buttons.show()
+            self.screen = self.row(7)
+            self.assertTrue(self.wait(lambda: len(self.drawn) == 2))
+            time.sleep(0.2)
+        self.assertEqual([line for line in said if "error" in line], [])
+        self.assertEqual(self.drawn[-1], self.row(2, y=500))
+
     def test_another_window_or_title_wakes_it_up(self):
         self.screen = self.row(5)
         self.buttons.show()

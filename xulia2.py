@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import threading
+import itertools
 import math
 import time
 import tkinter as tk
@@ -41,10 +42,14 @@ from collections import OrderedDict
 from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
-import tempfile
-from numbered_buttons import NumberedButtons, spoken_number
+from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_title
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
+from listening import GoogleSpeech, PhraseListener
+from text_editing import Document, TextEditor, in_google_docs
+import dictation
+import everyday
+from help_sheet import HelpSheet
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -410,8 +415,12 @@ pyautogui.FAILSAFE = False
 class VoiceControlAssistant:
     def __init__(self, idioma=None):
         self.recognizer = sr.Recognizer()
-        # Escucha: el hilo del micrófono deja aquí cada frase y otro hilo la reconoce
-        self._audio_queue = Queue()
+        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
+        # Escucha (ver listening.py): un hilo lee el micrófono y deja aquí cada frase, que ya se está reconociendo
+        self._phrase_queue = Queue()
+        self._google = GoogleSpeech(self.recognizer)
+        self._listener = PhraseListener(self._recognize_phrase, self._phrase_is_complete,
+                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started)
         self._mic_failed = False          # ya se avisó de que el micrófono no responde
         self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
         self._mouse_held = False          # "ratón mantener"
@@ -430,6 +439,7 @@ class VoiceControlAssistant:
         self.mouse_speed_idx = 2
         self.mouse_speed_steps = [4, 8, 12, 20, 36, 60]
         self.last_phrases = []
+        self._blind = set()               # ventanas cuyo texto siempre parece vacío
         self.silenced_until = 0
         self.language = resolve_language(idioma)
         # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
@@ -451,6 +461,9 @@ class VoiceControlAssistant:
         # Manual shift hold (pulsar selección)
         self._shift_down = False
         self._pending_repeat = None
+        self._scroller = everyday.PageScroller()
+        self._snapper = everyday.WindowSnapper()
+        self._editor = TextEditor(pyautogui)
         # None makes SpeechRecognition use the operating system's default input.
         self.mic_index = None
         self.commands = self._build_command_patterns()
@@ -458,16 +471,6 @@ class VoiceControlAssistant:
         self.clipboard_slots = [None] * 10
         # initialize handlers mapping after commands are built
         self._init_command_handlers()
-        # Build spell-mode allowed keys set
-        self._spell_allowed = set([
-            'alicante','bilbao','cadiz','dinamarca','espana','francia','gerona','huelva','italia','jaen',
-            'kilo','llamar','madrid','navarra','oviedo','portugal','queso','roma','sevilla','toledo','unico','valencia','uvedoble',
-            'equis','yugoslavia','zaragoza','nono','espacio',
-            'comillas','comillassimples','mas','menos','asterisco','dolar','abrirparentesis','cerrarparentesis','abrirllave','cerrarllave',
-            'abrircorchete','cerrarcorchete','subrayado','subrrayado','barrainvertida','barra','arroba','porcentaje','sostenido','euro','mayorque','menorque','iguala','ampersan',
-            'abrirexclamacion','cerrarexclamacion','abririnterrogacion','cerrarinterrogacion','barravertical','cerilla','primero','primera','angulo',
-            'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis'
-        ])
         self.command_queue = Queue()
         self.icon = None
         self.running = True
@@ -484,7 +487,6 @@ class VoiceControlAssistant:
         # Correction window state
         self._correction_window = None
         # Help window state
-        self._help_window = None
         self._correction_entries = []
         self._correction_active_index = 0
         self._correction_target = None
@@ -492,6 +494,7 @@ class VoiceControlAssistant:
         # Franja de estado: modo actual, último comando entendido y, según el modo, cómo actuar y salir.
         self._panel_last = None
         self.status_panel = None
+        self.help_sheet = HelpSheet(lambda: self._tk_root, lambda action, *args: self._tk_queue.put((action, args, {})))
         if panel_enabled():
             self.status_panel = StatusPanel(lambda: self._tk_root, self._panel_state)
             self._tk_queue.put((self.status_panel.start, (), {}))
@@ -683,7 +686,7 @@ class VoiceControlAssistant:
         with open(path, "r", encoding="utf-8") as fh:
             for raw in fh:
                 line = raw.strip()
-                if not line or line.startswith("#"):
+                if not line or line.startswith("#") or "=>" in line:   # con => es una regla del dictado
                     continue
                 if "=" not in line:
                     print(f"Línea mal formada en patterns.txt (sin '='): {line}")
@@ -738,8 +741,8 @@ class VoiceControlAssistant:
             "activate": lambda m, t, n: (self.activate() or True),
             "deactivate": lambda m, t, n: (self.deactivate() or True),
             "pause": lambda m, t, n: (self.pause_temporarily(30) or True),
-            "help": lambda m, t, n: (self.show_help() or True),
-            "hide_help": lambda m, t, n: (self.hide_help() or True),
+            "help": lambda m, t, n: self.show_help(),
+            "hide_help": lambda m, t, n: self.hide_help(),
             "grid_show": self._handle_grid_show,
             "grid_hide": lambda m, t, n: (self.grid.hide() or self.notify("Rejilla oculta") or True),
             "grid_fine": self._handle_grid_fine,
@@ -802,10 +805,24 @@ class VoiceControlAssistant:
             "teclaespacio": lambda m, t, n: (self._handle_letter(' ') or True),
             # Numeric key handler (delegates to _handle_tecla_numero)
             "tecla_numero": self._handle_tecla_numero,
-            "borrarpalabra": self._handle_borrar_palabra,
+            "borrarpalabra": lambda m, t, n: self._delete_text("words"),
             "borraranteriorpalabra": self._handle_borrar_anterior_palabra,
-            "borrarsiguientepalabra": self._handle_borrar_siguiente_palabra,
-            "borrarlinea": self._handle_borrar_linea,
+            "borrarsiguientepalabra": lambda m, t, n: self._delete_text("words", ahead=True),
+            "borrarlinea": lambda m, t, n: self._delete_text("lines"),
+            "suprimir_linea": lambda m, t, n: self._delete_text("lines", ahead=True),
+            "borrar_parrafo": lambda m, t, n: self._delete_text("paragraphs"),
+            "suprimir_parrafo": lambda m, t, n: self._delete_text("paragraphs", ahead=True),
+            "borrar_varios": lambda m, t, n: self._delete_text(m.lastgroup, m["count"]),
+            "suprimir_varios": lambda m, t, n: self._delete_text(m.lastgroup, m["count"], ahead=True),
+            # Órdenes de todos los días (everyday.py), con los nombres y la acción de la versión 1.5
+            **{order: (lambda m, t, n, order=order: self._send_shortcut(order)) for order in everyday.SHORTCUTS},
+            "aplicar_formato": lambda m, t, n: self._send_shortcut(m.lastgroup),
+            "copiar_pantalla": lambda m, t, n: self._copy_screen(),
+            "desplazar_abajo": lambda m, t, n: self._scroll("down"),
+            "desplazar_arriba": lambda m, t, n: self._scroll("up"),
+            "desplazar_parar": lambda m, t, n: (self._scroller.stop() or True),
+            "cancelar": lambda m, t, n: self._cancel(),
+            "salir_xulia": lambda m, t, n: self._leave(),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -868,6 +885,8 @@ class VoiceControlAssistant:
             "raton_mantener": lambda m, t, n: (self._mouse_hold() or True),
             "raton_parar": lambda m, t, n: (self._mouse_release_all_and_stop() or True),
             "raton_levantar": lambda m, t, n: (self._mouse_release_left() or True),
+            "raton_arrastrar": lambda m, t, n: (setattr(self, 'mouse_direction', None) or self._mouse_hold() or True),
+            "raton_soltar": lambda m, t, n: (setattr(self, 'mouse_direction', None) or self._mouse_release_left() or True),
             # modifier and caps handlers
             "mayusculas": lambda m, t, n: (self._enable_shift_lock() or True),
             "fin_mayusculas": lambda m, t, n: (self._disable_shift_lock() or True),
@@ -898,8 +917,10 @@ class VoiceControlAssistant:
             "ventana_normal": lambda m, t, n: (self._restore_window() or True),
             "cerrar_ventana": lambda m, t, n: (self._close_window() or True),
             "cerrar_aplicacion": lambda m, t, n: (self._close_application() or True),
-            "ventana_derecha": lambda m, t, n: (self._snap_window_right() or True),
-            "ventana_izquierda": lambda m, t, n: (self._snap_window_left() or True),
+            "ventana_derecha": lambda m, t, n: self._snap_window("right"),
+            "ventana_izquierda": lambda m, t, n: self._snap_window("left"),
+            "ventana_arriba": lambda m, t, n: self._snap_window("up"),
+            "ventana_abajo": lambda m, t, n: self._snap_window("down"),
             # Quick app launches
             "ejecutar_editor": lambda m, t, n: (self._exec_word() or True),
             "ejecutar_navegador": lambda m, t, n: (self._exec_browser() or True),
@@ -915,8 +936,8 @@ class VoiceControlAssistant:
         }
 
         # Spelling mode toggle handlers
-        self._command_handlers["modo_deletrear"] = lambda m, t, n: (setattr(self, 'spell_mode', True) or self._update_tray_icon() or self.notify('Modo deletrear activado') or True)
-        self._command_handlers["salir_modo_deletrear"] = lambda m, t, n: (setattr(self, 'spell_mode', False) or self._update_tray_icon() or self.notify('Modo deletrear desactivado') or True)
+        self._command_handlers["modo_deletrear"] = lambda m, t, n: self._enter_spelling()
+        self._command_handlers["salir_modo_deletrear"] = lambda m, t, n: self._leave_spelling()
 
         # Map simple spelling words to characters
         spell_map = {
@@ -985,7 +1006,9 @@ class VoiceControlAssistant:
         self._repeatable_command_keys = {
             'enter', 'tab', 'escape', 'backspace', 'delete',
             'tecla_numero', 'borrarpalabra', 'borraranteriorpalabra',
-            'borrarsiguientepalabra', 'borrarlinea',
+            'borrarsiguientepalabra', 'borrarlinea', 'suprimir_linea',
+            'deshacer', 'rehacer', 'navegar_atras', 'navegar_adelante',
+            'ampliar_pantalla', 'reducir_pantalla', 'subir_volumen', 'bajar_volumen',
             'cursor_up', 'cursor_down', 'cursor_left', 'cursor_right',
             'home', 'end', 'page_next', 'page_prev', 'first_page', 'last_page',
             'next_word', 'prev_word', 'next_tab', 'prev_tab',
@@ -1046,8 +1069,10 @@ class VoiceControlAssistant:
         )
         # fichas por orden de importancia: lo que sigue "armado" y afectará a lo próximo que se haga
         chips = []
-        if getattr(self, '_pending_repeat', None):
+        if self._armed_repeat():
             chips.append(("×%d" % self._pending_repeat, True, PANEL_AMARILLO))
+        if self._scroller.direction:
+            chips.append((texts_for(self.language)['scroll'] + {'up': " ↑", 'down': " ↓"}[self._scroller.direction], True, PANEL_AMARILLO))
         if getattr(self, 'mouse_direction', None):
             chips.append((texts_for(self.language)['mouse'], True, PANEL_AMARILLO))
         for flag, label in (('_ctrl_down', 'Ctrl'), ('_alt_down', 'Alt'), ('_altgr_down', 'AltGr')):
@@ -1118,56 +1143,130 @@ class VoiceControlAssistant:
                 # give up silently (we already printed the message to console)
                 pass
 
-    def _get_recognized_command(self, text: str):
-        """Return the first command key that matches `text`, or None."""
-        # Strip an optional leading 'comando' prefix before matching
-        stripped = self._strip_command_prefix(text)
-        if getattr(self, 'spell_mode', False):
-            stripped = self._strip_tecla_prefix(stripped)
-        normalized = (stripped or "").lower()
-        # If a correction window is open, route commands to it exclusively
-        try:
-            if getattr(self, '_correction_window', None) is not None:
-                handled = False
-                try:
-                    handled = self._handle_correction_command(stripped, normalized)
-                except Exception:
-                    handled = False
-                if handled:
-                    return
-        except Exception:
-            pass
-        try:
-            for key, pattern in self.commands.items():
-                try:
-                    match = pattern.search(stripped)
-                except Exception:
-                    match = pattern.search(normalized)
+    # --- ¿La frase es un comando? ---
+    # Cuenta la FRASE ENTERA: "final" pulsa Fin, pero "el resultado final fue bueno" no hace nada. Casando en
+    # cualquier punto, casi toda conversación que oía el micrófono ejecutaba algo.
+    _TAKES_NAME = ('button', 'menu', 'click_button')   # "botón guardar": tras la regla viene un nombre libre
+    MAX_NAME_WORDS = 6
+    MAX_SEQUENCE_WORDS = 8
+    _TIMES_AFTER = re.compile(r"(?P<order>.+?)\s+(?P<count>\w+(?:\s+[ey]\s+\w+)?)\s+ve(?:ces|zes)", re.I)   # "abajo tres veces"
+    MAX_TIMES = 20
+    REPEAT_SECONDS = 10    # lo que espera "tres veces" a que se diga la tecla
+
+    def _whole_commands(self, text, keys=None):
+        """Genera (clave, match, frase) de las reglas con acción que casan con la frase entera, por orden."""
+        phrase = (self._strip_command_prefix(text) or "").strip()
+        phrase = phrase.strip(" .,;:!?¡¿…") or phrase
+        without_tecla = (self._strip_tecla_prefix(phrase) or "").strip()   # "tecla intro"
+        for candidate in dict.fromkeys((phrase, without_tecla)):
+            if not candidate:
+                continue
+            for key, pattern in list(self.commands.items()):
+                if key not in self._command_handlers or (keys is not None and key not in keys):
+                    continue
+                if key not in self._TAKES_NAME:
+                    match = pattern.fullmatch(candidate)
+                else:
+                    match = pattern.match(candidate) if len(candidate.split()) <= self.MAX_NAME_WORDS else None
                 if match:
-                    return key
-        except Exception:
-            pass
-        return None
+                    yield key, match, candidate
+
+    def _command_sequence(self, text, keys=None):
+        """Teclas dichas seguidas, sin pausa ("abajo abajo intro"): [(clave, match, frase)]. Vacía si sobra
+        alguna palabra o si algo no es una tecla o un símbolo: solo se encadena lo que no hace daño."""
+        words = (self._strip_command_prefix(text) or "").split()
+        if not 2 <= len(words) <= self.MAX_SEQUENCE_WORDS:
+            return []
+        allowed = self._repeatable_command_keys if keys is None else self._repeatable_command_keys & set(keys)
+        times = self._TIMES_AFTER.fullmatch(" ".join(words))
+        count = number_from_words(times["count"]) if times else None
+        if count:
+            command = next(self._whole_commands(times["order"], allowed), None)
+            return [command] * min(count, self.MAX_TIMES) if command else []
+        found = []
+        while words:
+            for size in range(len(words), 0, -1):
+                command = next(self._whole_commands(" ".join(words[:size]), allowed), None)
+                if command:
+                    found.append(command)
+                    words = words[size:]
+                    break
+            else:
+                return []
+        return found
+
+    def _get_recognized_command(self, text: str):
+        """La clave del comando que es la frase, o None. No ejecuta nada."""
+        keys = self._spell_keys() if getattr(self, 'spell_mode', False) else None
+        command = next(self._whole_commands(text, keys), None) or next(iter(self._command_sequence(text, keys)), None)
+        return command[0] if command else None
+
+    # lo que se puede decir deletreando
+    _SPELL_KEYS = frozenset([
+        'alicante','bilbao','cadiz','dinamarca','espana','francia','gerona','huelva','italia','jaen',
+        'kilo','llamar','madrid','navarra','oviedo','portugal','queso','roma','sevilla','toledo','unico','valencia','uvedoble',
+        'equis','yugoslavia','zaragoza','nono','espacio',
+        'comillas','comillassimples','mas','menos','asterisco','dolar','abrirparentesis','cerrarparentesis','abrirllave','cerrarllave',
+        'abrircorchete','cerrarcorchete','subrayado','subrrayado','barrainvertida','barra','arroba','porcentaje','sostenido','euro','mayorque','menorque','iguala','ampersan',
+        'abrirexclamacion','cerrarexclamacion','abririnterrogacion','cerrarinterrogacion','barravertical','cerilla','primero','primera','angulo',
+        'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis',
+        'una_mayuscula', 'backspace', 'delete', 'borrarpalabra', 'borraranteriorpalabra', 'borrarsiguientepalabra',
+        'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones', 'cancelar', 'help', 'hide_help',
+    ])
+
+    def _enter_spelling(self):
+        """Desde el dictado, al terminar se vuelve a dictar."""
+        if self.dictation_mode:
+            self._spelling_from_dictation = True
+            self.dictation_mode = False
+            if (self._text_before_cursor(self._place()) or "")[-1:].isalnum():
+                self._paste_text(" ")     # lo deletreado no se pega a la última palabra dictada
+        self.spell_mode = True
+        self._update_tray_icon()
+        self.notify('Modo deletrear activado')
+        return True
+
+    def _leave_spelling(self):
+        if not self.spell_mode:
+            return False
+        self.spell_mode = False
+        if self._spelling_from_dictation:
+            self._spelling_from_dictation, self.dictation_mode = False, True
+            place = self._place()
+            self._dictated = (place, ((self._text_before_cursor(place) or "") + "a")[-self.BEFORE_CURSOR:])   # acaba en letra
+        self._update_tray_icon()
+        self.notify('Modo deletrear desactivado')
+        return True
+
+    def _spell_keys(self):
+        """Las reglas que valen en el modo deletrear, con las claves tal como están en el archivo."""
+        allowed = self._SPELL_KEYS
+        plain = str.maketrans({' ': None, 'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ñ': 'n'})
+        return {key for key in self.commands if key in allowed or key.translate(plain) in allowed}
 
     def _handle_repeat_count(self, match, text, normalized):
-        """Store the one-shot repeat count from a 'por N' command."""
+        """Guarda para la tecla siguiente las veces de "por tres" o "tres veces"."""
         number_words = {
             'uno': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
             'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10,
         }
         number_words.update(NUMEROS_PT)
         token = match.group(0) if match else normalized
-        token = re.sub(r'^.*?\bpor\s+', '', token, flags=re.I).strip().lower()
+        token = re.sub(r'^.*?\bpor\s+|\s+ve(?:ces|zes)\s*$', '', token, flags=re.I).strip().lower()
         count = int(token) if token.isdigit() else number_words.get(token)
         if count is None or not 1 <= count <= 10:
             return False
-        self._pending_repeat = count
+        self._pending_repeat, self._repeat_until = count, time.time() + self.REPEAT_SECONDS
         self.notify(f'Repetición preparada: {count}', toast=False)
         return True
 
+    def _armed_repeat(self):
+        """Las veces pendientes, si no caducaron: no pueden multiplicar una tecla dicha minutos después."""
+        return self._pending_repeat if self._pending_repeat and time.time() < self._repeat_until else None
+
     def _dispatch_command_handler(self, key, handler, match, text, normalized):
         """Run a command, applying a pending repeat only to key/symbol commands."""
-        pending = self._pending_repeat
+        pending = self._armed_repeat()
         self._pending_repeat = None
         repeat_count = pending if pending and key in self._repeatable_command_keys else 1
         if pending and repeat_count == 1 and key not in self._repeatable_command_keys:
@@ -1175,6 +1274,8 @@ class VoiceControlAssistant:
 
         if key in self._CLOSES_GRID and self.grid.visible:
             self.grid.hide()   # otro modo: los números que se digan ya no son casillas
+        if key in self._CLOSES_GRID or key == "grid_show":
+            self._scroller.stop()   # numerar o escribir con la página andando no tiene sentido
         handled = False
         for _ in range(repeat_count):
             handled = handler(match, text, normalized)
@@ -1317,6 +1418,7 @@ class VoiceControlAssistant:
         inservible para cualquiera (y para el siguiente programa que controle el equipo).
         """
         self.mouse_direction = None
+        self._scroller.stop()
         for flag, key in (('_ctrl_down', 'ctrl'), ('_alt_down', 'alt'), ('_shift_down', 'shift'), ('_single_shift', 'shift')):
             if getattr(self, flag, False):
                 try:
@@ -1383,7 +1485,7 @@ class VoiceControlAssistant:
                 traceback.print_exc()
 
     # --- Escucha ---
-    # Dos hilos: uno solo lee el micrófono y otro reconoce. En un mismo hilo, mientras se esperaba la
+    # Un hilo solo lee el micrófono y otros reconocen (listening.py). En un mismo hilo, mientras se esperaba la
     # respuesta de Google nadie leía el micrófono y se perdía el comienzo de la frase siguiente.
     MIC_RETRY_SECONDS = (2, 5, 10)   # esperas entre intentos de abrir el micrófono
     GOOGLE_TIMEOUT = 6               # sin límite, una conexión colgada dejaba el programa sordo
@@ -1409,49 +1511,24 @@ class VoiceControlAssistant:
             time.sleep(self.MIC_RETRY_SECONDS[min(attempt, len(self.MIC_RETRY_SECONDS) - 1)])
             attempt += 1
 
-    def _tune_recognizer(self):
-        """Umbrales de la detección de frases."""
-        self.recognizer.dynamic_energy_threshold = True
-        self.recognizer.energy_threshold = 150
-        # silencio que termina la frase: con menos se cortan las frases con pausas cortas
-        self.recognizer.pause_threshold = 0.9
-        self.recognizer.non_speaking_duration = 0.9
-        # Mínimo de voz para aceptar una frase; lo más corto se DESCARTA sin reconocerlo. Con 0,5 s se perdían
-        # "enter", "tab", "copiar", "dos"... Con 0,15 s pasan y los golpes (clics, teclas) siguen fuera.
-        self.recognizer.phrase_threshold = 0.15
-        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
-
     def _open_microphone(self):
         if self.mic_index is not None:
             return sr.Microphone(device_index=self.mic_index)
         return sr.Microphone()
 
     def _capture_from_microphone(self):
-        """Lee frases del micrófono y las deja en `_audio_queue`. Sale con una excepción si el micrófono falla."""
+        """Lee frases del micrófono y las deja en `_phrase_queue`. Sale con una excepción si el micrófono falla."""
         source = self._open_microphone().__enter__()
         # SpeechRecognition no avisa si no pudo abrir el dispositivo: deja `stream` en None
         if source.stream is None:
             raise OSError("no se pudo abrir el micrófono")
         try:
-            try:
-                self.recognizer.adjust_for_ambient_noise(source, duration=1.2)
-            except OSError:
-                raise
-            except Exception as exc:
-                print("No se pudo ajustar ruido ambiente:", exc)
-            self._tune_recognizer()
             self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
             self._mic_failed = False
-            while self.running:
-                # en pausa no se escucha: ni se graba ni se envía nada a reconocer
-                if not self.active and time.time() < self.silenced_until:
-                    time.sleep(0.5)
-                    continue
-                try:
-                    audio = self.recognizer.listen(source, timeout=6)
-                except sr.WaitTimeoutError:
-                    continue
-                self._audio_queue.put((audio, time.time()))
+            # en pausa no se escucha: ni se graba ni se envía nada a reconocer
+            for phrase in self._listener.phrases(source, lambda: self.running,
+                                                 lambda: not self.active and time.time() < self.silenced_until):
+                self._phrase_queue.put(phrase)
         finally:
             try:
                 source.__exit__(None, None, None)
@@ -1459,31 +1536,72 @@ class VoiceControlAssistant:
                 pass
 
     def _recognize_loop(self):
+        """Entrega las frases en el orden en que se dijeron."""
         while self.running:
             try:
-                audio, captured_end = self._audio_queue.get(timeout=0.5)
+                phrase = self._phrase_queue.get(timeout=0.5)
             except Empty:
                 continue
             try:
-                self._process_audio(audio, captured_end)
+                self._process_phrase(phrase)
             except Exception as exc:
                 print("Error al reconocer:", exc)
                 traceback.print_exc()
 
-    def _process_audio(self, audio, captured_end):
-        """Reconoce una frase y la pasa al hilo de comandos, con el instante en que se dijo."""
-        # quita del audio la voz de respuesta que el micrófono haya oído
+    def _voice_started(self):
+        if self.recognition_engine != 'vosk':
+            self._google.warm()
+
+    def _recognize_phrase(self, audio, captured_end):
+        """(motor, texto), o None si solo se oyó la propia voz de respuesta. Se llama desde listening.py."""
         audio = self.speaker.without_own_voice(audio, captured_end)
-        if audio is None:
-            return
-        engine_used, text = self._recognize_audio(audio)
+        return None if audio is None else self._recognize_audio(audio)
+
+    def _phrase_is_complete(self, result):
+        """¿Lo reconocido ya es un comando entero (o un número, con números en pantalla)? Entonces no se espera más."""
+        text = (self._strip_command_prefix(result[1]) if result else '').strip()
         if not text:
+            return False
+        if self.active and self.button_mode and (spoken_number(text) is not None or self._BUTTONS_CANCEL.fullmatch(text)):
+            return True
+        if self.active and self.grid.visible:
+            number = self._GRID_NUMBER.fullmatch(text)
+            if self._GRID_CANCEL.fullmatch(text) or (number and number_from_words(number.group("number"))):
+                return True
+        return self._get_recognized_command(text) is not None
+
+    def _can_be_done_now(self, text):
+        """Para elegir entre las versiones de Google de una misma frase. Dictando solo cuenta la salida: lo demás
+        es texto y vale la mejor."""
+        if self.active and self.dictation_mode:
+            return next(self._whole_commands(text, ('dictation_off',)), None) is not None
+        if not self.active:
+            return self._get_recognized_command(text) == 'activate'
+        return self._phrase_is_complete(('google', text))
+
+    MIN_VOICE_TO_TELL = 0.3    # s: lo más corto que no se entiende suele ser un ruido, no alguien hablando
+
+    def _process_phrase(self, phrase):
+        """Pasa al hilo de comandos una frase ya reconocida, con el instante en que se dijo."""
+        result = phrase.result()
+        if result is None:
+            return
+        engine, text = result
+        self._phrase_heard(engine, bool(text), phrase.voice, time.time() - phrase.ended)
+        if not text:
+            # sin esto la frase se perdía en silencio y solo quedaba repetirla sin saber por qué
+            if self.active and phrase.voice >= self.MIN_VOICE_TO_TELL:
+                self._panel_last = (time.time(), '', 'refused')
             return
         # desactivado, solo se atiende "activar"
         if not self.active and self._get_recognized_command(text) != 'activate':
             return
-        self._show_recognition_system_message(engine_used, text)
-        self.command_queue.put((text, captured_end))
+        self._show_recognition_system_message(engine, text)
+        self.command_queue.put((text, phrase.ended))
+
+    def _phrase_heard(self, engine, understood, voice, delay):
+        """Diario de la escucha: cuánto se tardó y si se perdió, nunca qué se dijo."""
+        print(f"Escucha: {'entendida' if understood else 'SIN TEXTO'} ({engine}), {voice:.1f} s de voz, {delay:.2f} s de espera")
 
     def _recognize_audio(self, audio):
         engine = getattr(self, 'recognition_engine', 'auto')
@@ -1511,7 +1629,7 @@ class VoiceControlAssistant:
             """Google; si no hay red (o no responde a tiempo), Vosk, que es local."""
             if not (vosk_ready and time.time() < self._google_down_until):
                 try:
-                    text = self.recognizer.recognize_google(audio, language=self.language)
+                    text = self._google.recognize(audio, self.language, self._can_be_done_now)
                     self._google_answered(True, vosk_ready)
                     return ('google', text)
                 except sr.UnknownValueError:
@@ -1555,7 +1673,28 @@ class VoiceControlAssistant:
             self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
                                                        else "no se puede reconocer la voz"))
 
+    _spelling_from_dictation = False
+    _dictated = None         # ((ventana, título), final de lo escrito), para donde no se puede leer el texto
+    help_sheet = None        # la tarjeta «¿Qué puedo decir?»; la crea __init__
+    _HELP_CANCEL = re.compile(r"\s*(?:cancelar|cerrar|fechar)\W*", re.I)
+
     def _handle_command(self, text: str):
+        """Hace lo que se dijo. Con la ayuda abierta, "cancelar" cierra solo la ayuda; se va también con la orden
+        siguiente, pero no con lo que no se entendió: quien la abrió todavía la está leyendo."""
+        shown = self.help_sheet.shown if self.help_sheet is not None else 0
+        if not shown:
+            return self._obey(text)
+        started = time.time()
+        if self._HELP_CANCEL.fullmatch(self._strip_command_prefix(text) or ""):
+            self._panel_last = (started, text, 'done')
+            self.help_sheet.hide()
+            return None
+        self._obey(text)
+        refused = self._panel_last and self._panel_last[0] >= started and self._panel_last[2] in ('refused', 'failed')
+        if self.help_sheet.shown == shown and not refused:
+            self.help_sheet.hide()
+
+    def _obey(self, text: str):
         # Remove leading 'comando' if present so matching ignores it
         stripped = self._strip_command_prefix(text)
         normalized = (stripped or "").lower()
@@ -1575,6 +1714,8 @@ class VoiceControlAssistant:
             except Exception:
                 pass
             return
+        if getattr(self, '_correction_window', None) is not None and self._handle_correction_command(stripped, normalized):
+            return
         # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
         if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
             self._panel_last = (time.time(), stripped, 'done')
@@ -1585,196 +1726,120 @@ class VoiceControlAssistant:
             self._panel_last = (time.time(), stripped, 'done')   # _handle_buttons_mode lo corrige si no se pudo
             if self._handle_buttons_mode(text, stripped):
                 return
-        # If dictation mode is active, only allow certain commands while dictating.
+        # Dictando solo valen estos comandos, y diciendo solo eso: en medio de una frase son texto
         if getattr(self, 'dictation_mode', False):
-            try:
-                # check for explicit commands that should still function while dictating
-                for cmd_key in ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear', 'salir_modo_deletrear', 'hide_help', 'help'):
-                    pat = self.commands.get(cmd_key)
-                    if pat and pat.search(stripped):
-                        handler = self._command_handlers.get(cmd_key)
-                        if handler:
-                            try:
-                                handler(None, stripped, normalized)
-                            except Exception:
-                                pass
-                        return
-            except Exception:
-                pass
-            # otherwise treat the entire recognized phrase as dictation text
-            try:
-                self._dictate_text(stripped)
-            except Exception:
-                pass
-            return
-        # Process commands in the order defined by the configuration (self.commands is ordered)
-        try:
-            # If we are in spell mode, restrict matching to the allowed spell keys
-            if getattr(self, 'spell_mode', False):
-                # In spell mode, strip optional 'tecla' (or configured prefix)
-                stripped_spell = self._strip_tecla_prefix(stripped)
-                normalized_spell = (stripped_spell or '').lower()
-                allowed = set(self._spell_allowed)
-                allowed.update(['salir_modo_deletrear','modo_deletrear','por_repeticiones'])
-                for key in list(self.commands.keys()):
-                    # allow keys that match either the literal key or a normalized form
-                    key_norm = key.replace(' ', '').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u').replace('ñ', 'n')
-                    if key not in allowed and key_norm not in allowed:
-                        continue
-                    pattern = self.commands.get(key)
-                    try:
-                        match = pattern.search(stripped_spell)
-                    except Exception:
-                        match = pattern.search(normalized_spell)
-                    if not match:
-                        continue
-                    handler = self._command_handlers.get(key)
-                    if handler:
-                        try:
-                            try:
-                                matched_text = match.group(0) if match else ''
-                            except Exception:
-                                matched_text = ''
-                            print(f"Comando reconocido (deletrear): key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, None)
-                            handled = self._dispatch_command_handler(key, handler, match, stripped_spell, normalized_spell)
-                            if handled:
-                                self._panel_last = (time.time(), text, 'done')
-                                return
-                        except Exception as e:
-                            self._panel_last = (time.time(), text, 'failed')
-                            print(f"Error handling spell command '{key}': {e}")
-                            traceback.print_exc()
-                            return
-                # nothing matched in spell mode
-                self._panel_last = (time.time(), text, 'refused')
-                self.notify('Comando no reconocido en modo deletrear')
+            for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+                self._command_handlers[key](match, phrase, phrase.lower())
                 return
-            else:
-                for key, pattern in self.commands.items():
-                    try:
-                        match = pattern.search(stripped)
-                    except Exception:
-                        # fallback to searching normalized text
-                        match = pattern.search(normalized)
-                    if not match:
-                        continue
-                    handler = self._command_handlers.get(key)
-                    if handler:
-                        try:
-                            # Log the recognized command key and matched text
-                            try:
-                                matched_text = match.group(0) if match else ''
-                            except Exception:
-                                matched_text = ''
-                            print(f"Comando reconocido: key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, None)
-                            # Pass the stripped text to handlers so they receive the command without the word 'comando'
-                            handled = self._dispatch_command_handler(key, handler, match, stripped, normalized)
-                            if handled:
-                                self._panel_last = (time.time(), text, 'done')
-                                # If a single-use shift was active, release it after handling the next command
-                                try:
-                                    if getattr(self, '_single_shift', False) and key != 'una_mayuscula':
-                                        pyautogui.keyUp('shift')
-                                        self._single_shift = False
-                                        self._shift_locked = False
-                                        self.notify('Mayúscula (única) desactivada')
-                                except Exception:
-                                    pass
-                                return
-                        except Exception as e:
-                            self._panel_last = (time.time(), text, 'failed')
-                            print(f"Error handling command '{key}': {e}")
-                            traceback.print_exc()
-                            return
-        except Exception as e:
-            print(f"Error iterating commands: {e}")
-            traceback.print_exc()
-
-        # If nothing matched and dictation mode is active, treat as dictation
-        if self.dictation_mode:
-            self._dictate_text(text)
+            leave = self._leaves_dictation(stripped)
+            if leave is not None:
+                self._dictate_text(stripped[:leave])
+                self._command_handlers['dictation_off'](None, stripped, normalized)
+                return
+            self._dictate_text(stripped)
             return
-
-        # finally, generic mouse fallback
+        spelling = getattr(self, 'spell_mode', False)
+        keys = self._spell_keys() if spelling else None
+        commands = self._whole_commands(text, keys)
+        first = next(commands, None)
+        if first is None:
+            for key, match, phrase in self._command_sequence(text, keys):
+                if not self._run_command(key, match, phrase, text):
+                    break
+                first = key
+            if first is not None:
+                return
+        else:
+            for key, match, phrase in itertools.chain((first,), commands):
+                if self._run_command(key, match, phrase, text) is not False:
+                    return
+        if spelling:
+            self._panel_last = (time.time(), text, 'refused')
+            self.notify('Comando no reconocido en modo deletrear')
+            return
         self._handle_generic_mouse_commands(normalized)
 
-    def _dictate_text(self, phrase):
+    # se dicen dictando; cualquier otra cosa se escribe
+    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
+                        'hide_help', 'help')
+
+    def _leaves_dictation(self, phrase):
+        """"...y nada más, salir del dictado": dónde empieza la orden de salir, si la frase TERMINA en ella."""
+        rule = self.commands.get('dictation_off')
+        for match in rule.finditer(phrase) if rule else ():
+            if not phrase[match.end():].strip(" .,;:!?…"):
+                literal = getattr(self, 'literal_word', None) or 'literal'
+                escaped = re.search(rf"(?:^|\s){re.escape(literal)}\s*\Z", phrase[:match.start()], re.I)
+                return None if escaped else match.start()
+        return None
+
+    def _run_command(self, key, match, phrase, heard):
+        """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
+        print(f"Comando reconocido: key='{key}' text='{heard}'")
+        self._panel_last = (time.time(), heard, None)
+        if key == 'enter' and self._dictated:
+            self._dictated = (self._dictated[0], self._dictated[1] + "\n")
         try:
-            text = (phrase or '').strip()
-            if not text:
-                return
-
-            # Determine literal-word handling
-            literal = getattr(self, 'literal_word', 'literal') or 'literal'
-            lower = text.lower()
-            lit_lower = literal.lower()
-            # If user said the literal word alone or twice, send the literal word as text
-            if lower == lit_lower or lower == f"{lit_lower} {lit_lower}":
-                send_text = literal
-            elif lower.startswith(lit_lower + ' '):
-                # send remainder literally (no replacements)
-                send_text = text[len(literal):].lstrip()
-            else:
-                # apply replacement rules in order
-                send_text = text
-                repls = getattr(self, 'dictation_replacements', None) or []
-                for pat, repl in repls:
-                    try:
-                        send_text = pat.sub(repl, send_text)
-                    except Exception:
-                        continue
-
-            # Use clipboard paste to send the text to the active window (preserve clipboard)
-            try:
-                old_clip = pyperclip.paste()
-            except Exception:
-                old_clip = None
-            try:
-                # Capture the foreground window handle/title so we can restore/replace later
-                try:
-                    hwnd = ctypes.windll.user32.GetForegroundWindow()
-                except Exception:
-                    hwnd = None
-                try:
-                    # store title safely
-                    length = 0
-                    title = None
-                    if hwnd:
-                        try:
-                            length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
-                            buf = ctypes.create_unicode_buffer(length + 1)
-                            ctypes.windll.user32.GetWindowTextW(hwnd, buf, length + 1)
-                            title = buf.value
-                        except Exception:
-                            title = None
-                    pyperclip.copy(send_text + " ")
-                    time.sleep(0.05)
-                    pyautogui.hotkey('ctrl', 'v')
-                    time.sleep(0.12)
-                except Exception:
-                    raise
-            finally:
-                if old_clip is not None:
-                    try:
-                        pyperclip.copy(old_clip)
-                        time.sleep(0.03)
-                    except Exception:
-                        pass
-            # record phrase together with the window handle/title it was sent to
-            try:
-                self.last_phrases.append({'text': send_text, 'hwnd': hwnd, 'title': title})
-            except Exception:
-                # backward-compatible: append raw text
-                self.last_phrases.append({'text': send_text, 'hwnd': None, 'title': None})
-            self.notify("Dictado escrito", toast=False)
-            self.notify("Dictado escrito", toast=False)
+            handled = self._dispatch_command_handler(key, self._command_handlers[key], match, phrase, phrase.lower())
         except Exception as exc:
-            print("Error al dictar texto:", exc)
+            self._panel_last = (time.time(), heard, 'failed')
+            print(f"Error handling command '{key}': {exc}")
             traceback.print_exc()
+            return None
+        if not handled:
+            return False
+        self._panel_last = (time.time(), heard, 'failed' if handled == 'failed' else 'done')
+        # "una mayúscula" vale para lo siguiente que se haga
+        if getattr(self, '_single_shift', False) and key != 'una_mayuscula' and not getattr(self, 'spell_mode', False):
+            try:
+                pyautogui.keyUp('shift')
+                self._single_shift = self._shift_locked = False
+                self.notify('Mayúscula (única) desactivada')
+            except Exception:
+                pass
+        return True
 
-    def _paste_text(self, text: str) -> bool:
+    BEFORE_CURSOR = 300     # caracteres que se miran: el final de la frase anterior y las comillas abiertas
+
+    @staticmethod
+    def _place():
+        """La ventana activa, con su título: en un navegador es lo que distingue un documento de otro."""
+        window = ctypes.windll.user32.GetForegroundWindow()
+        return window, window_title(window)
+
+    def _read_before_cursor(self):
+        return None if in_google_docs() else _in_time(lambda: Document().before(self.BEFORE_CURSOR), 0.4)
+
+    def _text_before_cursor(self, place):
+        """Lo que hay escrito antes del cursor; donde no se puede leer, lo último que se dictó allí; si no, None."""
+        text = self._read_before_cursor()
+        if (text is None or place in self._blind) and self._dictated and self._dictated[0] == place:
+            text = self._dictated[1]
+        return text
+
+    def _dictate_text(self, phrase):
+        """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba)."""
+        if not (phrase or '').strip():
+            return
+        place = self._place()
+        before = self._text_before_cursor(place)
+        literal = getattr(self, 'literal_word', 'literal') or 'literal'
+        pieces = dictation.compose(phrase, self.dictation_replacements or [], before, literal)
+        self._end_selection()
+        for piece in pieces:
+            if piece == dictation.INTRO:
+                pyautogui.press('enter')
+            elif not self._paste_text(piece, settle=0.12):
+                self.notify('No se pudo escribir lo dictado')
+                return
+        written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
+        self._dictated = (place, ((before or "") + written)[-self.BEFORE_CURSOR:])
+        self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before})
+        self.notify("Dictado escrito", toast=False)
+        if before == "" and written.strip() and place not in self._blind and self._read_before_cursor() == "":
+            self._blind.add(place)   # se acaba de escribir ahí y sigue diciendo que está vacío
+
+    def _paste_text(self, text: str, settle: float = 0.03) -> bool:
         """Copy `text` to the clipboard and paste it (restoring clipboard)."""
         try:
             old_clip = None
@@ -1786,7 +1851,7 @@ class VoiceControlAssistant:
                 pyperclip.copy(text)
                 time.sleep(0.03)
                 pyautogui.hotkey('ctrl', 'v')
-                time.sleep(0.03)
+                time.sleep(settle)
             finally:
                 if old_clip is not None:
                     try:
@@ -1845,6 +1910,10 @@ class VoiceControlAssistant:
     def _handle_letter(self, ch: str) -> bool:
         """Handle sending a letter/character, applying pending accent if present."""
         try:
+            if self._single_shift and ch.strip():    # con Shift pulsado, pegar una vocal con acento sería otro atajo
+                pyautogui.keyUp('shift')
+                self._single_shift = self._shift_locked = False
+                ch = ch.upper()
             pa = getattr(self, 'pending_accent', None)
             if pa and ch and ch.strip():
                 # only apply accents to vowels (and ü/u cases)
@@ -1930,7 +1999,9 @@ class VoiceControlAssistant:
                     self.notify('No se borró: la ventana donde se dictó no está delante')
                     return False
             self.last_phrases.pop()
-            pyautogui.press('backspace', presses=len(phrase_text) + 1, interval=0.01)
+            pyautogui.press('backspace', presses=len(phrase_text), interval=0.01)
+            before = last.get('before') if isinstance(last, dict) else None
+            self._dictated = None if before is None else (self._place(), before)
             self.notify('Última frase borrada')
             return True
         except Exception as exc:
@@ -2320,18 +2391,21 @@ class VoiceControlAssistant:
                         time.sleep(0.05)
                     except Exception:
                         pass
-                # send backspaces to remove old phrase plus trailing space
-                to_erase = len(old_text) + 1
+                to_erase = len(old_text)
                 try:
                     pyautogui.press('backspace', presses=to_erase, interval=0.01)
                 except Exception:
                     for _ in range(to_erase):
                         pyautogui.press('backspace')
-                # paste new phrase (with trailing space)
-                self._paste_text(new_phrase + ' ')
+                # los espacios de los extremos no salen en la ventana de corrección
+                inside = old_text.strip()
+                start = old_text.index(inside) if inside else 0
+                new_phrase = old_text[:start] + new_phrase + old_text[start + len(inside):]
+                self._paste_text(new_phrase)
+                self._dictated = (self._place(), new_phrase)
                 # store corrected phrase as last_phrases entry
                 try:
-                    self.last_phrases.append({'text': new_phrase, 'hwnd': hwnd, 'title': last.get('title') if isinstance(last, dict) else None})
+                    self.last_phrases.append({'text': new_phrase, 'hwnd': hwnd, 'before': last.get('before') if isinstance(last, dict) else None})
                 except Exception:
                     self.last_phrases.append({'text': new_phrase, 'hwnd': None, 'title': None})
                 self.notify('Frase corregida')
@@ -2485,6 +2559,7 @@ class VoiceControlAssistant:
                 pass
             # stop directional movement
             self.mouse_direction = None
+            self._scroller.stop()
             self.notify('Ratón detenido y botones liberados', toast=False)
         except Exception as e:
             print('Error en _mouse_release_all_and_stop:', e)
@@ -2827,6 +2902,7 @@ class VoiceControlAssistant:
 
     def _handle_copy(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, use normal clipboard (Ctrl+C) and do not store in slots
             if not slot_token:
@@ -2859,6 +2935,7 @@ class VoiceControlAssistant:
 
     def _handle_cut(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, perform normal cut (Ctrl+X) and do not store in slots
             if not slot_token:
@@ -2891,6 +2968,7 @@ class VoiceControlAssistant:
 
     def _handle_paste(self, match, text, normalized):
         try:
+            self._end_selection()
             slot_token = match.groupdict().get('slot') if match else None
             # If no slot specified, perform normal paste from system clipboard
             if not slot_token:
@@ -2978,7 +3056,7 @@ class VoiceControlAssistant:
         # (incluye la palabra suelta "botones"/"botões", el gatillo de la 1.5: antes caía en el comando
         # click_button y SACABA del modo)
         show_pattern = self.commands.get("buttons_show")
-        if show_pattern and show_pattern.search(stripped):
+        if show_pattern and show_pattern.fullmatch(stripped):
             self._handle_buttons_show(None, stripped, stripped.lower())
             return True
         if self._BUTTONS_CANCEL.fullmatch(stripped):
@@ -2988,7 +3066,7 @@ class VoiceControlAssistant:
         # consultar la ayuda no cuesta el modo: quien la abre la necesita justo aquí
         for key in ("help", "hide_help"):
             pattern, handler = self.commands.get(key), self._command_handlers.get(key)
-            if pattern and handler and pattern.search(stripped):
+            if pattern and handler and pattern.fullmatch(stripped):
                 handler(None, stripped, stripped.lower())
                 return True
         number = spoken_number(stripped)
@@ -3002,9 +3080,7 @@ class VoiceControlAssistant:
             self._panel_last = (time.time(), stripped, 'refused')
             self.notify("Di un número o «cancelar»", toast=False)
             return True
-        # _heard_at es cuando acabó la captura, que incluye el silencio final
-        said_at = self._heard_at - self.recognizer.pause_threshold
-        if self.numbered_buttons.click(number, said_at):
+        if self.numbered_buttons.click(number, self._heard_at):
             self._buttons_renumber(self.numbered_buttons.renew_after_click)
         elif self.numbered_buttons.window_changed:
             self.notify(self.numbered_buttons.reason)
@@ -3104,18 +3180,68 @@ class VoiceControlAssistant:
             traceback.print_exc()
             return False
 
-    def _handle_borrar_palabra(self, match, text, normalized):
-        try:
-            # Select the word around the cursor and delete it.
-            pyautogui.hotkey("ctrl", "left")
-            time.sleep(0.03)
-            pyautogui.hotkey("ctrl", "shift", "right")
-            time.sleep(0.03)
-            pyautogui.press("delete")
-            self.notify("Palabra actual borrada")
-            return True
-        except Exception:
-            return False
+    # --- Órdenes de todos los días (everyday.py y text_editing.py) ---
+    def _end_selection(self):
+        """Suelta el Shift de "pulsar selección": con él pulsado, Ctrl+C sería Ctrl+Shift+C. Lo seleccionado se queda."""
+        if getattr(self, '_shift_down', False):
+            self._release_shift()
+
+    def _delete_text(self, unit, count=1, ahead=False):
+        """Borra palabras, líneas o párrafos: `unit` es el método de TextEditor."""
+        if isinstance(count, str):
+            count = int(count) if count.isdigit() else number_from_words(count)
+            if not count:
+                return False
+        self._end_selection()
+        done = getattr(self._editor, unit)(count, ahead)
+        if done is None:
+            self.notify("Aquí no puedo saber dónde acaba el párrafo: no borré nada")
+            return 'failed'
+        self.notify("Borrado" if done else "No había nada que borrar", toast=False)
+        return True
+
+    def _send_shortcut(self, order):
+        program = everyday.foreground_program()
+        keys = everyday.shortcut_for(order, program, everyday.word_language() if program == "winword.exe" else "")
+        if keys is None:
+            self.notify("Ese atajo aquí haría otra cosa: no lo envié")
+            return 'failed'
+        self._end_selection()
+        for _ in range(everyday.REPEATED.get(order, 1)):
+            pyautogui.hotkey(*keys)
+        return True
+
+    def _scroll(self, direction):
+        self._scroller.start(direction)
+        self.notify("La página anda sola: di «cancelar» para pararla", toast=False)
+        return True
+
+    def _copy_screen(self):
+        everyday.copy_screen()
+        self.notify("Pantalla copiada", toast=False)
+        return True
+
+    def _snap_window(self, side):
+        return True if self._snapper.snap(side) else 'failed'
+
+    def _cancel(self):
+        """"cancelar" fuera de los modos que ya lo atienden: para y suelta todo lo que siga en marcha.
+        No pulsa Escape (eso se pide con "escape"), salvo con algo a medio arrastrar: soltarlo lo dejaría caer."""
+        if getattr(self, '_mouse_held', False):
+            pyautogui.press('esc')
+        self._release_inputs()
+        self._pending_repeat = self.pending_accent = None
+        self.spell_mode = self._spelling_from_dictation = False
+        self._update_tray_icon()
+        self.notify("Cancelado", toast=False)
+        return True
+
+    def _leave(self):
+        """"salir de xulia": sin esto, cerrar el programa exigía un clic."""
+        self.notify("Cerrando XULIA2")
+        self._say('closing')
+        self.speaker.finish()
+        self.stop()
 
     def _handle_borrar_anterior_palabra(self, match, text, normalized):
         try:
@@ -3126,19 +3252,6 @@ class VoiceControlAssistant:
             time.sleep(0.03)
             pyautogui.press("delete")
             self.notify("Palabra anterior borrada")
-            return True
-        except Exception:
-            return False
-
-    def _handle_borrar_siguiente_palabra(self, match, text, normalized):
-        try:
-            # Use platform-standard forward word-delete shortcut
-            pyautogui.hotkey("ctrl", "right")
-            time.sleep(0.03)
-            pyautogui.hotkey("ctrl", "shift", "right")
-            time.sleep(0.03)
-            pyautogui.press("delete")
-            self.notify("Siguiente palabra borrada")
             return True
         except Exception:
             return False
@@ -3163,16 +3276,6 @@ class VoiceControlAssistant:
             return True
         except Exception as exc:
             print('Error al seleccionar línea:', exc)
-            return False
-
-    def _handle_borrar_linea(self, match, text, normalized):
-        try:
-            pyautogui.press("home")
-            pyautogui.hotkey("shift", "end")
-            pyautogui.press("delete")
-            self.notify("Línea borrada")
-            return True
-        except Exception:
             return False
 
     # --- Window and app helpers ---
@@ -3394,6 +3497,9 @@ class VoiceControlAssistant:
 
     def _restore_window(self):
         try:
+            if self._snapper.restore():
+                self.notify('Ventana en su sitio', toast=False)
+                return True
             hwnd = ctypes.windll.user32.GetForegroundWindow()
             if hwnd:
                 SW_RESTORE = 9
@@ -3427,24 +3533,6 @@ class VoiceControlAssistant:
             return True
         except Exception as e:
             print('Error en _close_application:', e)
-            return False
-
-    def _snap_window_left(self):
-        try:
-            pyautogui.hotkey('winleft', 'left')
-            self.notify('Ventana a la izquierda')
-            return True
-        except Exception as e:
-            print('Error en _snap_window_left:', e)
-            return False
-
-    def _snap_window_right(self):
-        try:
-            pyautogui.hotkey('winleft', 'right')
-            self.notify('Ventana a la derecha')
-            return True
-        except Exception as e:
-            print('Error en _snap_window_right:', e)
             return False
 
     # --- Quick exec helpers ---
@@ -3791,281 +3879,35 @@ class VoiceControlAssistant:
         self.notify("No se encontró la pestaña de cinta solicitada")
 
     def _handle_generic_mouse_commands(self, normalized):
-        if "mover rat[oó]n" in normalized or "mover mouse" in normalized or "ir a" in normalized:
+        # también con la frase entera: "voy a duplicar el documento" no es un doble clic
+        coords = re.findall(r"\d{2,4}", normalized) if re.match(r"(?:mover (?:rat[oó]n|mouse)|ir a)\b", normalized) else []
+        if len(coords) == 2:
             self.mouse_direction = None
-            coords = re.findall(r"(\d{2,4})", normalized)
-            if len(coords) >= 2:
-                x, y = int(coords[0]), int(coords[1])
-                pyautogui.moveTo(x, y, duration=0.2)
-                self.notify(f"Ratón movido a {x},{y}")
+            pyautogui.moveTo(int(coords[0]), int(coords[1]), duration=0.2)
+            self.notify("Ratón movido a {},{}".format(*coords))
+            return
+        for phrase, action, done in ((r"clic(?:ar)? izquierdo", lambda: pyautogui.click(button="left"), "Clic izquierdo realizado"),
+                                     (r"clic(?:ar)? derecho", lambda: pyautogui.click(button="right"), "Clic derecho realizado"),
+                                     (r"duplicar|doble clic", pyautogui.doubleClick, "Doble clic realizado")):
+            if re.fullmatch(rf"(?:hacer )?(?:{phrase})", normalized.strip()):
+                self.mouse_direction = None
+                action()
+                self.notify(done)
                 return
-        if "clic izquierdo" in normalized or "clicar izquierdo" in normalized:
-            self.mouse_direction = None
-            pyautogui.click(button="left")
-            self.notify("Clic izquierdo realizado")
-            return
-        if "clic derecho" in normalized or "clicar derecho" in normalized:
-            self.mouse_direction = None
-            pyautogui.click(button="right")
-            self.notify("Clic derecho realizado")
-            return
-        if "duplicar" in normalized or "doble clic" in normalized:
-            self.mouse_direction = None
-            pyautogui.doubleClick()
-            self.notify("Doble clic realizado")
-            return
         self._panel_last = (time.time(), normalized, 'refused')
         self.notify("Comando no reconocido")
 
     def show_help(self):
-        # Open a PDF file specified in patterns.txt. Supported keys:
-        # help_pdf, help-pdf, helpfile, help_file, help_path
-        try:
-            config_path = os.path.join(os.path.dirname(__file__), 'patterns.txt')
-            vals = self._read_config_values(config_path)
-            keys = ['help_pdf', 'help-pdf', 'helpfile', 'help_file', 'help_path', 'help-path', 'helpfile_path']
-            for k in keys:
-                p = vals.get(k)
-                if not p:
-                    continue
-                path = p.strip().strip('"').strip("'")
-                if not os.path.isabs(path):
-                    path = os.path.join(os.path.dirname(__file__), path)
-                try:
-                    if os.path.exists(path):
-                        try:
-                            if os.name == 'nt':
-                                os.startfile(path)
-                            else:
-                                webbrowser.open('file://' + path)
-                            self.notify(f'Abrir ayuda: {path}')
-                            return True
-                        except Exception as e:
-                            print('Error abriendo archivo de ayuda:', e)
-                            return False
-                except Exception:
-                    continue
-            # sin ruta en patterns.txt: la guía de comandos que viene con el programa
-            guide = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DOCS', 'COMANDOS_x2.pdf')
-            if os.name == 'nt' and os.path.exists(guide):
-                os.startfile(guide)
-                self.notify('Ayuda abierta')
-                return True
-            # no valid path found
-            self.notify('No se encontró ruta de ayuda en patterns.txt')
-            return False
-        except Exception as e:
-            print('Error en show_help():', e)
-            return False
-
-    def hide_help(self):
-        # Hiding the external PDF viewer is not supported; provide no-op.
-        try:
-            self.notify('Ocultar ayuda: no aplicable para ayuda en PDF')
-        except Exception:
-            pass
+        """"¿Qué puedo decir?": lo que vale en el modo en que se está (help_sheet.py)."""
+        if self.help_sheet is None or not self.help_sheet.show(self._panel_state().mode, self.language):
+            self.notify('No se pudo mostrar la ayuda')
+            return 'failed'
         return True
 
-    def _create_help_window(self):
-        try:
-            print('Creating help window (enter)')
-        except Exception:
-            pass
-        if getattr(self, '_help_window', None) is not None:
-            hw = self._help_window
-            try:
-                # If the stored window no longer exists, clear reference and recreate
-                exists = True
-                try:
-                    exists = bool(hw.winfo_exists())
-                except Exception:
-                    exists = False
-                if not exists:
-                    try:
-                        print('Previous help window reference invalid; recreating')
-                    except Exception:
-                        pass
-                    self._help_window = None
-                else:
-                    try:
-                        print('Help window exists: ensuring visible (deiconify/state/lift)')
-                    except Exception:
-                        pass
-                    try:
-                        hw.deiconify()
-                    except Exception:
-                        pass
-                    try:
-                        hw.state('normal')
-                    except Exception:
-                        pass
-                    try:
-                        hw.lift()
-                        hw.focus_force()
-                    except Exception:
-                        pass
-                    # Try aggressive Win32 topmost toggle to force foreground on Windows
-                    try:
-                        # Avoid using raw Win32 calls here — they can conflict with
-                        # other message pumps (pystray) and cause WNDPROC errors.
-                        # Rely on Tk methods (deiconify/lift/focus_force) instead.
-                        pass
-                    except Exception:
-                        pass
-                    return
-            except Exception:
-                # fallback: clear and recreate
-                try:
-                    self._help_window = None
-                except Exception:
-                    pass
-        root_parent = getattr(self, '_tk_root', None)
-        if root_parent is None:
-            root_parent = tk.Tk()
-            root_parent.withdraw()
-        win = tk.Toplevel(root_parent)
-        win.title('Ayuda — Xulia2')
-        win.geometry('680x560')
-        try:
-            win.attributes('-topmost', True)
-        except Exception:
-            pass
-        win.resizable(True, True)
-
-        # Layout
-        frame = tk.Frame(win, padx=12, pady=12)
-        frame.pack(fill='both', expand=True)
-
-        title = tk.Label(frame, text='Ayuda — Comandos y Modos', font=('Segoe UI', 14, 'bold'))
-        title.pack(anchor='w')
-
-        # Build help content from available commands and modes
-        cmds = []
-        try:
-            for key in list(self.commands.keys()):
-                # show readable key -> pattern name
-                cmds.append(f"- {key}")
-        except Exception:
-            cmds = ['- activar', '- desactivar', '- mostrar ayuda', '- ocultar ayuda']
-
-        text = tk.Text(frame, wrap='word', font=('Segoe UI', 11), padx=6, pady=6, height=18)
-        text.insert('1.0', 'Comandos disponibles:\n\n')
-        text.insert('end', '\n'.join(cmds))
-        text.config(state='disabled', bg='white')
-        text.pack(fill='both', expand=True, pady=(8, 8))
-
-        btn_frame = tk.Frame(frame)
-        btn_frame.pack(fill='x')
-        close_btn = tk.Button(btn_frame, text='Cerrar ayuda', command=self._destroy_help_window, font=('Segoe UI', 11))
-        close_btn.pack(side='right')
-
-        # store reference
-        self._help_window = win
-        try:
-            hwnd_test = win.winfo_id()
-            print(f'Help window created, hwnd={hwnd_test}')
-        except Exception:
-            pass
-
-        try:
-            win.transient(root_parent)
-            win.grab_set()
-            win.deiconify()
-            win.lift()
-            win.focus_force()
-            # On some Windows setups a single -topmost may not keep the window
-            # visibly above other windows. Toggle topmost briefly and re-focus
-            # to encourage the OS to bring it to the foreground.
-            try:
-                win.attributes('-topmost', True)
-                win.update()
-                win.after(50, lambda: win.attributes('-topmost', False))
-            except Exception:
-                pass
-            # Extra safety: re-lift and re-focus shortly after showing.
-            try:
-                win.after(100, lambda: (win.lift(), win.focus_force()))
-            except Exception:
-                pass
-            # On Windows, attempt to use Win32 APIs to bring the window to foreground.
-            try:
-                win.update()
-                if os.name == 'nt':
-                    try:
-                        hwnd = int(win.winfo_id())
-                        # SW_RESTORE = 9
-                        ctypes.windll.user32.ShowWindow(hwnd, 9)
-                        ctypes.windll.user32.SetForegroundWindow(hwnd)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-        except Exception:
-            pass
-        try:
-            print('Help window show sequence attempted')
-        except Exception:
-            pass
-
-        # Small sanity check: if the window was not mapped/shown, fallback to HTML help
-        try:
-            visible = False
-            try:
-                visible = bool(win.winfo_ismapped()) or bool(win.winfo_viewable())
-            except Exception:
-                visible = False
-            if not visible:
-                try:
-                    print('Help window not visible; falling back to HTML viewer')
-                except Exception:
-                    pass
-                try:
-                    # destroy tk window if created
-                    try:
-                        win.destroy()
-                    except Exception:
-                        pass
-                    self._help_window = None
-                    # Build HTML content
-                    html = ['<html><head><meta charset="utf-8"><title>Ayuda — Xulia2</title></head><body style="font-family:Segoe UI, Arial; padding:20px">']
-                    html.append('<h1>Ayuda — Comandos y Modos</h1>')
-                    html.append('<ul>')
-                    for k in list(self.commands.keys()):
-                        html.append(f'<li>{k}</li>')
-                    html.append('</ul>')
-                    html.append('</body></html>')
-                    fd, path = tempfile.mkstemp(suffix='.html', prefix='xulia2_help_')
-                    try:
-                        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                            fh.write('\n'.join(html))
-                        webbrowser.open('file://' + path)
-                        try:
-                            print(f'Opened fallback help HTML: {path}')
-                        except Exception:
-                            pass
-                    except Exception as e:
-                        try:
-                            print('Error creating fallback HTML help:', e)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-    def _destroy_help_window(self):
-        try:
-            if getattr(self, '_help_window', None):
-                try:
-                    self._help_window.grab_release()
-                except Exception:
-                    pass
-                try:
-                    self._help_window.destroy()
-                except Exception:
-                    pass
-        finally:
-            self._help_window = None
+    def hide_help(self):
+        if self.help_sheet is not None:
+            self.help_sheet.hide()
+        return True
 
 
 def main():

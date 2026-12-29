@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 
+import dictation
 import xulia2
 
 
@@ -53,7 +54,7 @@ class Phrases(unittest.TestCase):
                 self.assertEqual(command(phrase), expected)
 
     def test_talk_does_not_change_the_mode_or_delete(self):
-        for phrase in ('precisamos ativar o sistema amanhã', 'obrigado pela ajuda', 'silenciar som', 'foi um erro grave',
+        for phrase in ('precisamos ativar o sistema amanhã', 'obrigado pela ajuda', 'silenciar a televisão', 'foi um erro grave',
                        'ela viajou para roma', 'esse é o único problema', 'a última frase do livro'):
             with self.subTest(phrase):
                 self.assertIsNone(command(phrase))
@@ -91,12 +92,9 @@ class Letters(unittest.TestCase):
 
 class Dictation(unittest.TestCase):
     def test_spoken_full_stop(self):
-        for spoken, written in (('bom dia ponto', 'bom dia.'), ('ponto de vista', 'ponto de vista'), ('dois pontos', 'dois pontos')):
+        for spoken, written in (('bom dia ponto', 'Bom dia.'), ('ponto de vista', 'Ponto de vista'), ('dois pontos', ':')):
             with self.subTest(spoken):
-                text = spoken
-                for pattern, replacement in ASSISTANT.dictation_replacements:
-                    text = pattern.sub(replacement, text)
-                self.assertEqual(text, written)
+                self.assertEqual(dictation.compose(spoken, ASSISTANT.dictation_replacements, ''), [written])
 
 
 if __name__ == '__main__':
