@@ -13,7 +13,7 @@ _LINE, _GROUP_GAP, _COLUMN_GAP, _PAD = 23, 14, 34, 24
 SHEETS = {
     'pt': {
         'command': """
-Clicar: mostrar botões = números na tela | grade | menu de contexto | clique | clique direito | clique duplo | mouse para baixo | parar
+Clicar: mostrar botões = números na tela | botão salvar = clica pelo nome | grade | menu de contexto | clique | clique direito | clique duplo | mouse para baixo | parar
 Tela: rolar para baixo | rolar para cima | parar rolagem | página seguinte | ampliar tela | reduzir tela
 
 Escrever: modo ditado | modo soletrar | apagar palavra | apagar linha | apagar parágrafo | desfazer | refazer | salvar arquivo | localizar texto
@@ -58,7 +58,7 @@ Sair: cancelar = fecha os números | rolar para baixo = fecha e rola
     },
     'es': {
         'command': """
-Hacer clic: mostrar botones = números en la pantalla | mostrar rejilla | menú de contexto | ratón clic | ratón pulsar derecho | ratón pulsar doble | ratón abajo | ratón parar
+Hacer clic: mostrar botones = números en la pantalla | botón guardar = clic por su nombre | mostrar rejilla | menú de contexto | ratón clic | ratón pulsar derecho | ratón pulsar doble | ratón abajo | ratón parar
 Pantalla: desplazar abajo | desplazar arriba | parar desplazamiento | siguiente página | ampliar pantalla | reducir pantalla
 
 Escribir: modo dictado | modo deletrear | borrar palabra | borrar línea | borrar párrafo | deshacer | rehacer | guardar archivo | buscar texto
