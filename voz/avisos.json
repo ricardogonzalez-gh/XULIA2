@@ -1,0 +1,20 @@
+{
+  "es": {
+    "activated": "Activada",
+    "deactivated": "Desactivada",
+    "paused": "En pausa",
+    "dictation_on": "Dictado encendido",
+    "dictation_off": "Dictado apagado",
+    "no_buttons": "Nada que numerar aquí",
+    "mic_error": "Micrófono no disponible"
+  },
+  "pt": {
+    "activated": "Ativada",
+    "deactivated": "Desativada",
+    "paused": "Em pausa",
+    "dictation_on": "Ditado ligado",
+    "dictation_off": "Ditado desligado",
+    "no_buttons": "Nada para numerar aqui",
+    "mic_error": "Microfone indisponível"
+  }
+}

@@ -4,6 +4,8 @@ La más importante: NINGÚN texto hablado puede casar con una regla de comando d
 oye la propia voz, y un aviso que contuviera una palabra de comando la ejecutaría.
 """
 import array
+import io
+import json
 import os
 import random
 import re
@@ -11,6 +13,7 @@ import sys
 import time
 import unittest
 import unittest.mock
+import wave
 from collections import namedtuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -69,6 +72,71 @@ class EventTexts(unittest.TestCase):
         self.assertEqual(speech.event_text('es-ES', 'activated'), "Activada")
         self.assertIsNone(speech.event_text('fr-FR', 'activated'))
         self.assertIsNone(speech.event_text('pt-BR', 'no_existe'))
+
+
+class Recordings(unittest.TestCase):
+    def samples(self, wav):
+        with wave.open(io.BytesIO(wav)) as source:
+            self.assertEqual((source.getsampwidth(), source.getnchannels()), (2, 1))
+            return array.array('h', source.readframes(source.getnframes())), source.getframerate()
+
+    NOT_RECORDED = {'closing'}    # salen con la voz de Windows
+
+    def test_every_event_is_recorded_with_its_current_text(self):
+        with open(os.path.join(speech.RECORDINGS, 'avisos.json'), encoding='utf-8') as fh:
+            recorded = json.load(fh)
+        for lang, events in speech.EVENTS.items():
+            self.assertEqual(set(events) - set(recorded[lang]), self.NOT_RECORDED, 'aviso sin grabar: ¿a propósito?')
+            events = {event: text for event, text in events.items() if event not in self.NOT_RECORDED}
+            self.assertEqual(recorded[lang], events, 'cambió un texto: hay que volver a grabarlo')
+            for event in events:
+                samples, rate = self.samples(speech.recording(lang, event))
+                self.assertTrue(0.4 < len(samples) / rate < speech.MAX_SPEECH, (lang, event))
+                self.assertGreater(max(map(abs, samples)), 3000, (lang, event))
+
+    def test_volume(self):
+        full, half = (self.samples(speech.recording('pt-BR', 'activated', v))[0] for v in (100, 50))
+        self.assertEqual(len(full), len(half))
+        self.assertAlmostEqual(max(half) / max(full), 0.5, places=2)
+
+    def test_what_is_not_recorded_is_none(self):
+        self.assertIsNone(speech.recording('fr-FR', 'activated'))
+        self.assertIsNone(speech.recording('pt-BR', 'no_existe'))
+
+    def spoken(self, play, **options):
+        """(grabaciones que sonaron, textos que dijo Windows, el Speaker) tras pedir un aviso."""
+        played, windows = [], []
+        speaker = speech.Speaker(lambda: 'pt-BR', log=lambda _: None, **options)
+
+        def fake_play(wav):
+            play()
+            played.append(wav)
+        with unittest.mock.patch.object(speech, '_play', fake_play), \
+                unittest.mock.patch.object(speaker, '_say_with_windows', lambda text, _: windows.append(text)):
+            speaker.say('activated')
+            speaker._queue.put(None)
+            speaker._thread.join(5)
+        return played, windows, speaker
+
+    def test_the_recording_plays_and_its_span_is_noted(self):
+        played, windows, speaker = self.spoken(lambda: time.sleep(0.05))
+        self.assertEqual((len(played), windows), (1, []))
+        (start, end), = speaker._spans
+        self.assertGreaterEqual(end - start, 0.04)
+        self.assertIsNone(speaker._speaking_since)
+
+    def test_if_the_recording_fails_windows_speaks(self):
+        def fail():
+            raise RuntimeError('sin dispositivo')
+        played, windows, speaker = self.spoken(fail)
+        self.assertEqual((played, windows), ([], ["Ativada"]))
+        self.assertIsNone(speaker._speaking_since)
+
+    def test_recordings_can_be_turned_off(self):
+        played, windows, _ = self.spoken(lambda: None, recorded=False)
+        self.assertEqual((played, windows), ([], ["Ativada"]))
+        with unittest.mock.patch.dict(os.environ, {'XULIA2_VOZ_GRABADA': '0'}):
+            self.assertFalse(speech.recordings_enabled())
 
 
 class VoiceChoice(unittest.TestCase):
