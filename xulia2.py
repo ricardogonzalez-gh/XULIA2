@@ -44,7 +44,7 @@ import webbrowser
 import tempfile
 from numbered_buttons import NumberedButtons, spoken_number
 from click_by_name import click_by_name
-from speech import Speaker, speech_enabled, speech_volume
+from speech import Speaker, recordings_enabled, speech_enabled, speech_volume
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -434,7 +434,8 @@ class VoiceControlAssistant:
         self.language = resolve_language(idioma)
         # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
         # [general] voz = no en %APPDATA%\Xulia2\config.ini o con XULIA2_VOZ=0.
-        self.speaker = Speaker(lambda: self.language, enabled=speech_enabled(), volume=speech_volume(), log=print)
+        self.speaker = Speaker(lambda: self.language, enabled=speech_enabled(), volume=speech_volume(), log=print,
+                               recorded=recordings_enabled())
         # Prefer Vosk by default if you have local Vosk models under ./models
         # Change to 'sphinx' or 'google' if you prefer those engines.
         self.recognition_engine = "vosk"  # auto, vosk, google or sphinx

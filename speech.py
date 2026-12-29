@@ -1,8 +1,11 @@
 """Voz de respuesta de XULIA2: avisos hablados de los eventos importantes.
 
+Los avisos están grabados en voz/<idioma>/<evento>.wav (voz sintética propia, ver voz/LEEME.md). Si falta una
+grabación o no se puede reproducir, el aviso sale con la voz de Windows, como antes.
+
 Es el único canal que no depende de la pantalla ni del reconocedor: quien usa XULIA2 solo por voz oye si
-la activó, si entró en el dictado o si el micrófono no responde. Usa las voces de Windows (SAPI, ya
-instaladas, sin internet y sin dependencias nuevas: pywin32 ya se usa).
+la activó, si entró en el dictado o si el micrófono no responde. No necesita internet ni dependencias nuevas
+(winsound viene con Python; la voz de Windows usa pywin32, que ya se usa).
 
 Cuidados que vienen de la versión 1.5 y de un ensayo con micrófono real:
   - UN AVISO HABLADO NUNCA PUEDE CONTENER UNA PALABRA DE COMANDO: el micrófono oye la propia voz y la
@@ -13,15 +16,19 @@ Cuidados que vienen de la versión 1.5 y de un ensayo con micrófono real:
   - la voz va en un hilo propio: hablar nunca retrasa la escucha ni un comando, y un aviso nuevo
     sustituye al que espera (no se acumulan);
   - solo se habla con una voz del idioma elegido: leer español con una voz portuguesa es peor que callar.
+  - si cambia el texto de un aviso hay que volver a grabarlo: la prueba compara EVENTS con voz/avisos.json.
 
 Se apaga con `[general] voz = no` en %APPDATA%\\Xulia2\\config.ini o con la variable XULIA2_VOZ=0.
+Para volver a la voz de Windows: `[general] voz_grabada = no` o XULIA2_VOZ_GRABADA=0.
 """
 import array
 import configparser
+import io
 import os
 import queue
 import threading
 import time
+import wave
 
 # evento -> texto por idioma. Sin palabras de comando (ver la nota de arriba).
 EVENTS = {
@@ -45,23 +52,34 @@ EVENTS = {
     },
 }
 _PRIMARY_LANGUAGE = {'pt': 0x16, 'es': 0x0A}   # id de idioma primario de Windows
+RECORDINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'voz')
 TAIL = 0.4            # s tras el final de la voz en los que el micrófono aún puede oír su cola
 MAX_SPEECH = 6        # s: ningún aviso dura tanto; si la voz de Windows se cuelga, se deja de esperar por ella
 MIN_VOICE = 0.15      # s de sonido que tienen que quedar para que valga la pena reconocer el resto
 
 
-def speech_enabled():
-    """XULIA2_VOZ (0/1) manda; si no, `[general] voz` de %APPDATA%\\Xulia2\\config.ini; por defecto, sí."""
-    env = os.environ.get('XULIA2_VOZ')
+def _switch(variable, option):
+    """La variable de entorno (0/1) manda; si no, `[general] option` de %APPDATA%\\Xulia2\\config.ini; por defecto, sí."""
+    env = os.environ.get(variable)
     if env is not None:
         return env.strip().lower() not in ('0', 'no', 'off', 'false', '')
     try:
         cfg = configparser.ConfigParser()
         cfg.read(os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'Xulia2', 'config.ini'),
                  encoding='utf-8')
-        return cfg.get('general', 'voz', fallback='si').strip().lower() not in ('no', 'off', '0', 'false')
+        return cfg.get('general', option, fallback='si').strip().lower() not in ('no', 'off', '0', 'false')
     except Exception:
         return True
+
+
+def speech_enabled():
+    """¿Se habla? XULIA2_VOZ o `voz`."""
+    return _switch('XULIA2_VOZ', 'voz')
+
+
+def recordings_enabled():
+    """¿Se usan los avisos grabados? XULIA2_VOZ_GRABADA o `voz_grabada`; si no, la voz de Windows."""
+    return _switch('XULIA2_VOZ_GRABADA', 'voz_grabada')
 
 
 def language_key(language):
@@ -73,6 +91,33 @@ def language_key(language):
 def event_text(language, event):
     key = language_key(language)
     return EVENTS[key].get(event) if key else None
+
+
+def recording(language, event, volume=100):
+    """El WAV del aviso (bytes) al volumen pedido (0-100), o None si no está grabado. WAV de 16 bits."""
+    key = language_key(language)
+    path = os.path.join(RECORDINGS, key or '', f'{event}.wav')
+    if key is None or not os.path.isfile(path):
+        return None
+    with wave.open(path, 'rb') as source:
+        params, frames = source.getparams(), source.readframes(source.getnframes())
+    if params.sampwidth != 2 or not frames:
+        raise ValueError(f"grabación no válida: {path}")
+    if volume < 100:
+        samples = array.array('h')
+        samples.frombytes(frames)
+        frames = array.array('h', (v * volume // 100 for v in samples)).tobytes()
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as target:
+        target.setparams(params)
+        target.writeframes(frames)
+    return out.getvalue()
+
+
+def _play(wav):
+    """Reproduce el WAV y espera a que termine. Lanza una excepción si Windows no puede reproducirlo."""
+    import winsound
+    winsound.PlaySound(wav, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
 
 
 def voice_matches(attribute, language):
@@ -116,10 +161,12 @@ def _has_voice(frame_data, sample_rate, muted):
 class Speaker:
     """Habla en un hilo propio. `say(evento)` no bloquea y solo guarda el último aviso pendiente."""
 
-    def __init__(self, language_getter, enabled=True, volume=100, log=print):
+    def __init__(self, language_getter, enabled=True, volume=100, log=print, recorded=True):
         self._language_getter = language_getter
         self.enabled = enabled
         self.volume = volume
+        self.recorded = recorded    # avisos grabados primero; la voz de Windows queda de reserva
+        self._windows_voice = None
         self._log = log
         self._queue = queue.Queue()
         self._thread = None
@@ -142,7 +189,7 @@ class Speaker:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
-        self._queue.put((text, language))
+        self._queue.put((event, text, language))
         return text
 
     def _own_voice(self, start, end):
@@ -182,39 +229,57 @@ class Speaker:
             self._thread.start()
 
     def _run(self):
-        try:
-            import pythoncom
-            import win32com.client
-            pythoncom.CoInitialize()
-            voice = win32com.client.Dispatch("SAPI.SpVoice")
-            voice.Volume = int(self.volume)
-        except Exception as exc:
-            self._log(f"Voz de respuesta no disponible: {exc}")
-            self.enabled = False
-            return
         while True:
             item = self._queue.get()
             if item is None:
                 break
-            text, language = item
-            try:
-                token = self._token_for(voice, language)
-                if token is None:
-                    key = language_key(language)
-                    if key not in self._warned_language:
-                        self._warned_language.add(key)
-                        self._log(f"No hay una voz de Windows para el idioma '{key}': la voz de respuesta queda en silencio")
-                    continue
-                voice.Voice = token
-                self._speaking_since = time.time()
-                started = self._speaking_since
-                voice.Speak(text, 0)            # síncrono: este hilo es solo de voz
-                self._spans.append((started, time.time()))
-                self._spans = self._spans[-8:]
-            except Exception as exc:
-                self._log(f"Error al hablar: {exc}")
-            finally:
-                self._speaking_since = None
+            event, text, language = item
+            if not self._say_recorded(event, language):
+                self._say_with_windows(text, language)
+
+    def _timed(self, speak):
+        """Ejecuta `speak()` (síncrono: este hilo es solo de voz) y apunta el tramo en que sonó."""
+        started = self._speaking_since = time.time()
+        try:
+            speak()
+            self._spans = (self._spans + [(started, time.time())])[-8:]
+        finally:
+            self._speaking_since = None
+
+    def _say_recorded(self, event, language):
+        """True si el aviso sonó con su grabación."""
+        if not self.recorded:
+            return False
+        try:
+            wav = recording(language, event, self.volume)
+            if wav is None:
+                return False
+            self._timed(lambda: _play(wav))
+            return True
+        except Exception as exc:
+            self._log(f"Aviso grabado '{event}' no disponible, se usa la voz de Windows: {exc}")
+            return False
+
+    def _say_with_windows(self, text, language):
+        try:
+            if self._windows_voice is None:
+                import pythoncom
+                import win32com.client
+                pythoncom.CoInitialize()
+                self._windows_voice = win32com.client.Dispatch("SAPI.SpVoice")
+                self._windows_voice.Volume = int(self.volume)
+            voice = self._windows_voice
+            token = self._token_for(voice, language)
+            if token is None:
+                key = language_key(language)
+                if key not in self._warned_language:
+                    self._warned_language.add(key)
+                    self._log(f"No hay una voz de Windows para el idioma '{key}': la voz de respuesta queda en silencio")
+                return
+            voice.Voice = token
+            self._timed(lambda: voice.Speak(text, 0))
+        except Exception as exc:
+            self._log(f"Error al hablar: {exc}")
 
     @staticmethod
     def _token_for(voice, language):
