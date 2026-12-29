@@ -46,7 +46,7 @@ suprimir_parrafo=^\s*(?:suprimir\s+(?:o\s+)?par[áa]grafo)\s*$
 suprimir_linea=^\s*(?:suprimir\s+(?:a\s+)?linha)\s*$
 salir_xulia=^\s*(?:sair\s+d[aeo]\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian))\s*$
 
-dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b
+dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b|^\s*(?:cancelar\s+(?:digitado|agitada|resultado)|celular\s+ditado|cancela(?:\s+o)?\s+ditado)\s*$
 dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$
 grid_show=\b(mostrar grade|mostrar gr[áa]tis|abrir grade|mostrar grelha)\b|^\s*(?:grade)\s*$
 grid_hide=\b(ocultar grade|fechar grade|ocultar grelha)\b
@@ -192,7 +192,7 @@ pulsar_seleccion=\b(pressionar sele[cç][ãa]o|come[cç]ar sele[cç][ãa]o|segur
 levantar_seleccion=\b(levantar sele[cç][ãa]o|terminar sele[cç][ãa]o|soltar\s*sele[cç][ãa]o|liberar\s*sele[cç][ãa]o|soltar\s*shift|levantar\s*shift)\b|^\s*(?:parar?\s+(?:a\s+)?sele[çc][ãa]o)\s*$
 
 activate=^\s*(?:ativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+(?:ativar|acordar))\s*$
-deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+dormir)\s*$
+deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+(?:a\s+)?dorm(?:ir|e)|chora\s+dormir)\s*$
 pause=^\s*(?:pausar|silenciar|desativar temporariamente)\s*$
 
 # Spelling mode activation
@@ -315,6 +315,50 @@ tecla_numero=(?:\btecla|^\s*n[úu]mero)\s*(\d{1,2}|zero|um|uma|dois|duas|três|t
 
 open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 
-# Reemplazos para modo dictado: <regex> => <reemplazo>
-# ("ponto de vista", "ponto a ponto"... se escriben tal cual)
-\s*\bponto(?:\s+final)?\b(?!\s+(?:de|do|da|dos|das|em|por|a|e)\b) => .
+# Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
+# {intro} pulsa la tecla y solo vale si la frase son solo órdenes; {solo} exige lo mismo sin pulsar nada;
+# {mayúscula} es para la palabra siguiente.
+\bv[íi]rgula\b => ,
+\bponto\s+e\s+v[íi]rgula\b => ;
+\bdois\s+pontos\b => :
+\bponto\s+final\b => .
+# "ponto" a secas, solo al final y si no es la palabra: "esse é o ponto", "nesse ponto", "ponto de vista"
+(?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bcerto )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
+\bponto\s+de\s+interroga[çc][ãa]o\b => ?
+\bponto\s+de\s+exclama[çc][ãa]o\b => !
+\bretic[êe]ncias\b => ...
+\babrir\s+par[êe]nteses?\b => (
+\bfechar\s+par[êe]nteses?\b => )
+\babrir\s+colchetes?\b => [
+\bfechar\s+colchetes?\b => ]
+\babrir\s+chaves?\b => {
+\bfechar\s+chaves?\b => }
+(?<!\bentre )\baspas\b => '"'
+\bh[íi]fen\b => -
+\bap[óo]strofo\b => "'"
+\bsinal\s+(?:de\s+)?arroba\b => @
+\bsinal\s+(?:de\s+)?porcentagem\b => %
+\bsinal\s+e\s+comercial\b => &
+\bsinal\s+(?:de\s+)?maior\s+que\b => >
+\bsinal\s+(?:de\s+)?menor\s+que\b => <
+\bsinal\s+(?:de\s+)?barra\s+vertical\b => |
+\bsinal\s+(?:de\s+)?contra\s*barra\b => \
+\bsinal\s+(?:de\s+)?barra\b => /
+\bsinal\s+(?:de\s+)?(?:menos)\b => -
+\bsinal\s+(?:de\s+)?mais\b => +
+\bsinal\s+(?:de\s+)?igual\b => =
+\bsinal\s+(?:de\s+)?d[óo]lar\b => $
+\bsinal\s+(?:de\s+)?euro\b => €
+\bsinal\s+(?:de\s+)?sublinhado\b => _
+\bsinal\s+(?:de\s+)?asterisco\b => *
+\bsinal\s+(?:de\s+)?sustenido\b => #
+\bsinal\s+(?:de\s+)?circunflexo\b => ^
+\bsinal\s+primeiro\b => º
+\bsinal\s+primeira\b => ª
+\b(?:(?:letra|uma)\s+)?mai[úu]scul[ao]s?\s+(?=\w) => {mayúscula}
+\bespa[çc]o\b => "{solo} "
+\bpar[êe]nteses\b => {solo}(
+\bcedilha\b => {solo}ç
+\bconfirmar\b => {intro}
+\bnova\s+linha\b => {intro}{intro}
+\b(?:par[áa]grafo\s+novo|novo\s+par[áa]grafo|ponto\s+e\s+par[áa]grafo)\b => .{intro}{intro}

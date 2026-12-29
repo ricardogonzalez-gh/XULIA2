@@ -290,7 +290,7 @@ class Dictation(unittest.TestCase):
 
     def delete_last(self, foreground):
         assistant = make_assistant()
-        assistant.last_phrases = [{'text': 'hola', 'hwnd': 111, 'title': ''}]
+        assistant.last_phrases = [{'text': ' hola', 'hwnd': 111, 'before': 'Y'}]
         user32 = mock.Mock()
         user32.GetForegroundWindow.return_value = foreground
         with mock.patch.object(xulia2.ctypes, 'windll', mock.Mock(user32=user32)), \

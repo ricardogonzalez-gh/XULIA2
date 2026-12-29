@@ -154,6 +154,15 @@ class RealFields(unittest.TestCase):
             for field in FIELDS.values():
                 field.delay = 0
 
+    def test_what_is_before_the_cursor(self):
+        for field in FIELDS.values():
+            for text, count, expected in (("uno. |dos", 300, "uno. "), ("|uno", 300, ""), ("uno\n|", 300, "uno\n"), ("uno\n|\ndos", 300, "uno\n"),
+                                          ("uno [dos] tres", 300, "uno "), ("uno dos|", 3, "dos")):
+                with self.subTest(field=field.name, text=text):
+                    field.write(text)
+                    field.idle()
+                    self.assertEqual(te.Document(field.element).before(count), expected)
+
     def test_lines_ahead(self):
         self.check("lines", 1, True, [("u|no\ndos\ntres", "uno|\ntres"), ("uno|", "uno|")])
         self.check("lines", 2, True, [("uno|\ndos\ntres\ncuatro", "uno|\ncuatro")])
@@ -170,6 +179,31 @@ class RealFields(unittest.TestCase):
     def test_a_selection_is_what_goes(self):
         self.check("words", 1, False, [("uno [dos] tres", "uno | tres")])
         self.check("words", 1, True, [("uno [dos] tres", "uno | tres")])
+
+
+class LateProgram:
+    """Un campo que sigue enseñando el texto viejo durante unas cuantas lecturas después de cada tecla."""
+    def __init__(self, text):
+        self.text, self.shown, self.late = text, text, 0
+
+    def press(self, key, presses=1):
+        assert key == "backspace"
+        self.text, self.late = self.text[:-presses], 4
+
+    def sides(self):
+        self.late -= 1
+        if self.late <= 0:
+            self.shown = self.text
+        return self.shown, "", ""
+
+
+class OrdersInARow(unittest.TestCase):
+    def test_the_second_one_reads_what_the_first_one_left(self):
+        program = LateProgram("uno cuatro tres")
+        editor = te.TextEditor(program, document=lambda: program, google_docs=lambda: False, sleep=lambda seconds: None)
+        editor.words(1)
+        editor.words(1)
+        self.assertEqual(program.text, "uno ")
 
 
 class Unreadable(unittest.TestCase):

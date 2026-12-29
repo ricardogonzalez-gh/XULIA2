@@ -17,7 +17,7 @@ import numbered_buttons as nb
 
 MAX_WORDS, MAX_LINES, MAX_PARAGRAPHS = 20, 10, 3   # lo que se borra con una sola frase
 SETTLE_SECONDS = 0.6                               # el programa recibe las teclas más tarde
-_TEXT_PATTERN, _PARAGRAPH = 10014, 4
+_TEXT_PATTERN, _CHARACTER, _LINE, _PARAGRAPH = 10014, 0, 3, 4
 _START, _END = 0, 1
 _NEAR = 4000                     # caracteres que se miran a cada lado del cursor
 
@@ -99,6 +99,26 @@ class Document:
             print(f"Texto: no pude leer alrededor del cursor ({type(exc).__name__})")
             return None
 
+    def before(self, count):
+        """Los últimos `count` caracteres antes del cursor (o de lo seleccionado); None si aquí no se puede leer."""
+        pattern = self._pattern()
+        selection = self._selection(pattern) if pattern else None
+        if selection is None:
+            return None
+        text_range = selection.Clone()
+        text_range.MoveEndpointByRange(_END, selection, _START)
+        text_range.MoveEndpointByUnit(_START, _CHARACTER, -count)
+        start = pattern.DocumentRange
+        if text_range.CompareEndpoints(_START, start, _START) < 0:   # en una página se sale del campo hacia arriba
+            text_range.MoveEndpointByRange(_START, start, _START)
+        text = self._text(text_range)
+        if text and not text.endswith("\n"):   # en un editor web, el salto de una línea aún vacía cuenta como posterior al cursor
+            line = selection.Clone()
+            line.ExpandToEnclosingUnit(_LINE)
+            if line.CompareEndpoints(_START, selection, _START) == 0 and self._text(line).startswith("\n"):
+                text += "\n"
+        return text
+
     def select_paragraph(self, next_one=False):
         """Pide seleccionar el párrafo del cursor (o el siguiente). Su texto; "" si no hay; None si no se puede."""
         try:
@@ -170,11 +190,13 @@ class TextEditor:
         sides = document.sides() if document else None
         if sides and sides[1]:
             self._keys.press("backspace")   # hay algo seleccionado: es eso lo que se quiere borrar
+            self._settled(document, sides)
             return 1
         if sides:
             presses = chars_ahead(sides[0], sides[2], count) if ahead else chars_back(sides[0], count)
             if presses:
                 self._keys.press("delete" if ahead else "backspace", presses=presses)
+                self._settled(document, sides)   # la orden siguiente ha de leer el texto ya cambiado
             return count if presses else 0
         for _ in range(count):
             self._keys.hotkey("ctrl", "shift", "right" if ahead else "left")
@@ -211,7 +233,7 @@ class TextEditor:
                     self._keys.press("left")
             elif selected and selected == line:
                 self._join_empty_line(above, below)
-            if sides and done + 1 < count:
+            if sides:
                 self._settled(document, sides)
         return count
 
@@ -243,6 +265,5 @@ class TextEditor:
                 self._join_empty_line(before, after)
             elif ahead:
                 self._keys.press("left")      # de vuelta al final del párrafo donde se estaba
-            if done < count:
-                self._settled(document, (before, selected, after))
+            self._settled(document, (before, selected, after))
         return done if document else None

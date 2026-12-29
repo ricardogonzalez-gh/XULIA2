@@ -51,7 +51,7 @@ suprimir_parrafo=^\s*(?:suprimir\s+(?:el\s+)?p[áa]rrafo)\s*$
 suprimir_linea=^\s*(?:suprimir\s+(?:la\s+)?l[íi]nea)\s*$
 salir_xulia=^\s*(?:salir\s+de\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia))\s*$
 
-dictation_off=\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b
+dictation_off=\b(salir(?: del| de)?(?: el)? modo(?: de)? dictado|salir(?: del| de)? dictado|fin(?: del| de)? dictado|terminar(?: el)? dictado|sair(?: do| de)?(?: modo(?: de)?)? ditado|sair(?: do| de)? ditado|terminar ditado|fim(?: do)? ditado|parar ditado)\b|^\s*cancelar(?:\s+el)?\s+dictado\s*$
 dictation_on=\b(modo dictado|modo ditado)\b
 grid_show=\b(mostrar rejilla|mostrar grade|abrir rejilla|abrir grade)\b|^\s*(?:rejilla)\s*$
 grid_hide=\b(ocultar rejilla|fechar grade|cerrar rejilla|cerrar grade)\b
@@ -329,11 +329,38 @@ tecla_numero=\btecla\s*(\d{1,2}|cero|zero|uno|um|dos|dois|tres|três|cuatro|quat
 
 open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicación|abrir aplicação)\b
 
-# Reemplazos para modo dictado: formato <regex> => <reemplazo>
-# Ejemplo: 'punto' convertido a '.'
-# El separador lleva espacios: "punto=>." se leía como la orden `punto` y la dejaba sin efecto
-\s*\bpunto\b(?!\s+(?:de|del|y)\b) => .
-
-# Palabra que desactiva las sustituciones cuando se coloca antes de la frase.
-# Puedes cambiarla aquí, por ejemplo: literal_word=literal
-#literal_word=literal
+# Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
+# {intro} pulsa la tecla y solo vale si la frase son solo órdenes; {solo} exige lo mismo sin pulsar nada;
+# {mayúscula} es para la palabra siguiente.
+\bcoma\b => ,
+\bpunto\s+y\s+coma\b => ;
+\bdos\s+puntos\b => :
+\bpunto\s+(?:final|y\s+seguido)\b => .
+# "punto" a secas, solo al final y si no es la palabra: "ese es el punto", "a punto", "punto de vista"
+(?<!\bel )(?<!\bun )(?<!\bal )(?<!\bdel )(?<!\ben )(?<!\ba )(?<!\bqué )(?<!\bcierto )(?<!\bmismo )(?<!\bese )(?<!\beste )(?<!\baquel )(?<!\bpor )(?<!\bsu )(?<!\bmi )\bpunto\b(?=\s*$) => .
+\bpuntos\s+suspensivos\b => ...
+\babrir\s+(?:signo\s+de\s+)?interrogaci[óo]n\b => ¿
+\b(?:(?:cerrar\s+)?(?:signo\s+de\s+)?interrogaci[óo]n|cerrar\s+interrogaci[óo]n)(?=\s*$|\s+abrir\b)|\bcerrar\s+interrogaci[óo]n\b => ?
+\babrir\s+(?:signo\s+de\s+)?exclamaci[óo]n\b => ¡
+\bcerrar\s+(?:signo\s+de\s+)?exclamaci[óo]n\b|\b(?:signo\s+de\s+)?exclamaci[óo]n(?=\s*$) => !
+\babrir\s+par[ée]ntesis\b => (
+\bcerrar\s+par[ée]ntesis\b => )
+\babrir\s+corchetes?\b => [
+\bcerrar\s+corchetes?\b => ]
+\babrir\s+llaves?\b => {
+\bcerrar\s+llaves?\b => }
+(?<!\bentre )\bcomillas\b => '"'
+\bgui[óo]n\b(?!\s+de\b) => {solo}-
+\bsigno\s+(?:de\s+)?arroba\b => @
+\bsigno\s+(?:de\s+)?porcentaje\b => %
+\bsigno\s+(?:de\s+)?barra\b => /
+\bsigno\s+(?:de\s+)?menos\b => -
+\bsigno\s+(?:de\s+)?m[áa]s\b => +
+\bsigno\s+(?:de\s+)?igual\b => =
+\bsigno\s+(?:de\s+)?d[óo]lar\b => $
+\bsigno\s+(?:de\s+)?euro\b => €
+\b(?:(?:letra|una)\s+)?may[úu]sculas?\s+(?=\w) => {mayúscula}
+\bespacio\b => "{solo} "
+\bconfirmar\b => {intro}
+\bnueva\s+l[íi]nea\b => {intro}{intro}
+\b(?:punto\s+y\s+aparte|nuevo\s+p[áa]rrafo|p[áa]rrafo\s+nuevo)\b => .{intro}{intro}

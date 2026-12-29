@@ -43,11 +43,12 @@ from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
 import tempfile
-from numbered_buttons import NumberedButtons, spoken_number
+from numbered_buttons import NumberedButtons, _in_time, spoken_number
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
-from text_editing import TextEditor
+from text_editing import Document, TextEditor, in_google_docs
+import dictation
 import everyday
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
@@ -438,6 +439,7 @@ class VoiceControlAssistant:
         self.mouse_speed_idx = 2
         self.mouse_speed_steps = [4, 8, 12, 20, 36, 60]
         self.last_phrases = []
+        self._dictated = None             # (ventana, final de lo escrito), para donde no se puede leer el texto
         self.silenced_until = 0
         self.language = resolve_language(idioma)
         # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
@@ -694,7 +696,7 @@ class VoiceControlAssistant:
         with open(path, "r", encoding="utf-8") as fh:
             for raw in fh:
                 line = raw.strip()
-                if not line or line.startswith("#"):
+                if not line or line.startswith("#") or "=>" in line:   # con => es una regla del dictado
                     continue
                 if "=" not in line:
                     print(f"Línea mal formada en patterns.txt (sin '='): {line}")
@@ -1718,13 +1720,17 @@ class VoiceControlAssistant:
         rule = self.commands.get('dictation_off')
         for match in rule.finditer(phrase) if rule else ():
             if not phrase[match.end():].strip(" .,;:!?…"):
-                return match.start()
+                literal = getattr(self, 'literal_word', None) or 'literal'
+                escaped = re.search(rf"(?:^|\s){re.escape(literal)}\s*\Z", phrase[:match.start()], re.I)
+                return None if escaped else match.start()
         return None
 
     def _run_command(self, key, match, phrase, heard):
         """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
         print(f"Comando reconocido: key='{key}' text='{heard}'")
         self._panel_last = (time.time(), heard, None)
+        if key not in ('dictation_on', 'dictation_off'):
+            self._dictated = None   # el cursor pudo irse a otro sitio
         try:
             handled = self._dispatch_command_handler(key, self._command_handlers[key], match, phrase, phrase.lower())
         except Exception as exc:
@@ -1745,81 +1751,38 @@ class VoiceControlAssistant:
                 pass
         return True
 
+    BEFORE_CURSOR = 300     # caracteres que se miran: el final de la frase anterior y las comillas abiertas
+
+    def _text_before_cursor(self, window):
+        """Lo que hay escrito antes del cursor; donde no se puede leer, lo último que se dictó allí; si no, None."""
+        text = None
+        if not in_google_docs():
+            text = _in_time(lambda: Document().before(self.BEFORE_CURSOR), 0.4)
+        if not text and self._dictated and self._dictated[0] == window:   # hay editores que siempre dicen estar vacíos
+            text = self._dictated[1]
+        return text
+
     def _dictate_text(self, phrase):
-        try:
-            text = (phrase or '').strip()
-            if not text:
+        """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba)."""
+        if not (phrase or '').strip():
+            return
+        window = ctypes.windll.user32.GetForegroundWindow()
+        before = self._text_before_cursor(window)
+        literal = getattr(self, 'literal_word', 'literal') or 'literal'
+        pieces = dictation.compose(phrase, self.dictation_replacements or [], before, literal)
+        self._end_selection()
+        for piece in pieces:
+            if piece == dictation.INTRO:
+                pyautogui.press('enter')
+            elif not self._paste_text(piece, settle=0.12):
+                self.notify('No se pudo escribir lo dictado')
                 return
+        written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
+        self._dictated = (window, ((before or "") + written)[-self.BEFORE_CURSOR:])
+        self.last_phrases.append({'text': written, 'hwnd': window, 'before': before})
+        self.notify("Dictado escrito", toast=False)
 
-            # Determine literal-word handling
-            literal = getattr(self, 'literal_word', 'literal') or 'literal'
-            lower = text.lower()
-            lit_lower = literal.lower()
-            # If user said the literal word alone or twice, send the literal word as text
-            if lower == lit_lower or lower == f"{lit_lower} {lit_lower}":
-                send_text = literal
-            elif lower.startswith(lit_lower + ' '):
-                # send remainder literally (no replacements)
-                send_text = text[len(literal):].lstrip()
-            else:
-                # apply replacement rules in order
-                send_text = text
-                repls = getattr(self, 'dictation_replacements', None) or []
-                for pat, repl in repls:
-                    try:
-                        send_text = pat.sub(repl, send_text)
-                    except Exception:
-                        continue
-
-            # Use clipboard paste to send the text to the active window (preserve clipboard)
-            try:
-                old_clip = pyperclip.paste()
-            except Exception:
-                old_clip = None
-            try:
-                # Capture the foreground window handle/title so we can restore/replace later
-                try:
-                    hwnd = ctypes.windll.user32.GetForegroundWindow()
-                except Exception:
-                    hwnd = None
-                try:
-                    # store title safely
-                    length = 0
-                    title = None
-                    if hwnd:
-                        try:
-                            length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
-                            buf = ctypes.create_unicode_buffer(length + 1)
-                            ctypes.windll.user32.GetWindowTextW(hwnd, buf, length + 1)
-                            title = buf.value
-                        except Exception:
-                            title = None
-                    pyperclip.copy(send_text + " ")
-                    time.sleep(0.05)
-                    pyautogui.hotkey('ctrl', 'v')
-                    time.sleep(0.12)
-                except Exception:
-                    raise
-            finally:
-                if old_clip is not None:
-                    try:
-                        pyperclip.copy(old_clip)
-                        time.sleep(0.03)
-                    except Exception:
-                        pass
-            # record phrase together with the window handle/title it was sent to
-            try:
-                self.last_phrases.append({'text': send_text, 'hwnd': hwnd, 'title': title})
-            except Exception:
-                # backward-compatible: append raw text
-                self.last_phrases.append({'text': send_text, 'hwnd': None, 'title': None})
-            self.notify("Dictado escrito", toast=False)
-            self.notify("Dictado escrito", toast=False)
-        except Exception as exc:
-            print("Error al dictar texto:", exc)
-            traceback.print_exc()
-
-    def _paste_text(self, text: str) -> bool:
+    def _paste_text(self, text: str, settle: float = 0.03) -> bool:
         """Copy `text` to the clipboard and paste it (restoring clipboard)."""
         try:
             old_clip = None
@@ -1831,7 +1794,7 @@ class VoiceControlAssistant:
                 pyperclip.copy(text)
                 time.sleep(0.03)
                 pyautogui.hotkey('ctrl', 'v')
-                time.sleep(0.03)
+                time.sleep(settle)
             finally:
                 if old_clip is not None:
                     try:
@@ -1975,7 +1938,9 @@ class VoiceControlAssistant:
                     self.notify('No se borró: la ventana donde se dictó no está delante')
                     return False
             self.last_phrases.pop()
-            pyautogui.press('backspace', presses=len(phrase_text) + 1, interval=0.01)
+            pyautogui.press('backspace', presses=len(phrase_text), interval=0.01)
+            before = last.get('before') if isinstance(last, dict) else None
+            self._dictated = None if before is None else (hwnd, before)
             self.notify('Última frase borrada')
             return True
         except Exception as exc:
@@ -2365,18 +2330,21 @@ class VoiceControlAssistant:
                         time.sleep(0.05)
                     except Exception:
                         pass
-                # send backspaces to remove old phrase plus trailing space
-                to_erase = len(old_text) + 1
+                to_erase = len(old_text)
                 try:
                     pyautogui.press('backspace', presses=to_erase, interval=0.01)
                 except Exception:
                     for _ in range(to_erase):
                         pyautogui.press('backspace')
-                # paste new phrase (with trailing space)
-                self._paste_text(new_phrase + ' ')
+                # los espacios de los extremos no salen en la ventana de corrección
+                inside = old_text.strip()
+                start = old_text.index(inside) if inside else 0
+                new_phrase = old_text[:start] + new_phrase + old_text[start + len(inside):]
+                self._paste_text(new_phrase)
+                self._dictated = None
                 # store corrected phrase as last_phrases entry
                 try:
-                    self.last_phrases.append({'text': new_phrase, 'hwnd': hwnd, 'title': last.get('title') if isinstance(last, dict) else None})
+                    self.last_phrases.append({'text': new_phrase, 'hwnd': hwnd, 'before': last.get('before') if isinstance(last, dict) else None})
                 except Exception:
                     self.last_phrases.append({'text': new_phrase, 'hwnd': None, 'title': None})
                 self.notify('Frase corregida')
