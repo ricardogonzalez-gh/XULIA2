@@ -72,8 +72,9 @@ class Later:
         return self.value
 
 
-def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False):
-    """[(comienzo, fin de la voz, entrega)] de cada frase, en segundos, y cuántas veces se preguntó."""
+def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False, told=None):
+    """[(comienzo, fin de la voz, entrega)] de cada frase, en segundos, y cuántas veces se preguntó. En `told` se
+    apunta lo que el panel puede contar en cada instante: (segundo, estado, nivel de la voz)."""
     source, asked = Source(data), []
     listener = listening.PhraseListener(lambda audio, end: (end - len(audio.frame_data) / 2 / RATE, end), lambda result: complete,
                                         lambda: dictating, clock=lambda: source.stream.now())
@@ -86,7 +87,13 @@ def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: 
     listener._pool.shutdown()
     listener._pool = Pool()
     found = []
-    for phrase in listener.phrases(source, lambda: True, lambda: paused(source.stream)):
+
+    def keep_going():
+        if told is not None:
+            told.append((source.stream.now(), *listener.now()))
+        return True
+
+    for phrase in listener.phrases(source, keep_going, lambda: paused(source.stream)):
         found.append((phrase.result()[0], phrase.ended, max(source.stream.now(), phrase._future.ready)))
     return found, len(asked)
 
@@ -128,6 +135,46 @@ class WhenAPhraseEnds(unittest.TestCase):
         self.assertEqual(len(found), 1)
         found, _ = listen(quiet(1) + voice(18) + quiet(0.6) + voice(3) + quiet(2), dictating=True)
         self.assertEqual(len(found), 2, "pasados 15 s basta una pausa corta")
+
+
+class WhatThePanelTells(unittest.TestCase):
+    """Que se vea que la voz llegó y que ya se está entendiendo: sin eso, se repite el comando."""
+
+    def told(self, data, **options):
+        told = []
+        listen(data, told=told, **options)
+        return told
+
+    def states(self, told):
+        order = [state for _, state, _ in told]
+        return [state for i, state in enumerate(order) if i == 0 or state != order[i - 1]]
+
+    def test_from_hearing_to_thinking_to_rest(self):
+        told = self.told(quiet(1) + voice(0.8) + quiet(3), complete=True)
+        self.assertEqual(self.states(told), [None, 'hearing', 'thinking', None])
+        first = next(now for now, state, _ in told if state == 'hearing')
+        self.assertLess(first, 1.3)
+        first = next(now for now, state, _ in told if state == 'thinking')
+        self.assertLess(first, 1.8 + 0.4, "nada más callarse")
+
+    def test_it_waits_for_a_slow_answer(self):
+        told = self.told(quiet(1) + voice(0.8) + quiet(4), delay=2)
+        last = max(now for now, state, _ in told if state == 'thinking')
+        self.assertAlmostEqual(last, 1.8 + 0.25 + 2, delta=0.15)
+
+    def test_going_on_talking_is_hearing_again(self):
+        told = self.told(quiet(1) + voice(0.6) + quiet(0.4) + voice(0.6) + quiet(3), delay=0.3)
+        self.assertEqual(self.states(told), [None, 'hearing', 'thinking', 'hearing', 'thinking', None])
+
+    def test_a_knock_is_not_announced(self):
+        self.assertEqual(self.states(self.told(quiet(1) + sound(0.11, 3000) + quiet(2))), [None])
+
+    def test_the_ring_follows_the_voice(self):
+        def highest(level):
+            return max(loud for _, state, loud in self.told(quiet(1) + voice(0.8, level) + quiet(2)) if state == 'hearing')
+        self.assertLess(highest(120), highest(300))
+        self.assertLess(highest(300), highest(3000))
+        self.assertEqual(highest(3000), 1.0)
 
 
 class WhatIsVoice(unittest.TestCase):

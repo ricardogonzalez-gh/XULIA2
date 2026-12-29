@@ -42,12 +42,14 @@ class PhraseDetector:
         self.seconds = chunk / float(sample_rate)
         self._levels = collections.deque(maxlen=max(8, int(self.WINDOW / self.seconds)))
         self._run = 0
+        self.loudness = 0.0     # veces el fondo: lo fuerte que llega la voz
 
     def voiced(self, chunk, speaking):
         level = audioop.rms(chunk, self.width)
         self._levels.append(level)
         ordered = sorted(self._levels)
         background = ordered[len(ordered) // 10]    # hasta en una frase sin pausas hay trozos casi callados
+        self.loudness = level / max(background, self.MIN_LEVEL)
         if level <= max(self.MIN_LEVEL, background * (self.KEEP if speaking else self.START)):
             self._run = 0
             return False
@@ -83,6 +85,7 @@ class PhraseListener:
     MIN_VOICE = 0.15            # s de voz: menos es un golpe ("enter" y "tab" duran más)
     LONG_PHRASE = 15            # s: a partir de aquí basta una pausa corta (Google no acepta audios muy largos)
     BEFORE = 0.4                # s de audio que se guardan de antes de la voz
+    LOUD = 12                   # veces el fondo que llenan el anillo del panel
 
     def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time):
         self._recognize = recognize
@@ -92,18 +95,30 @@ class PhraseListener:
         self._clock = clock
         # dos: si la persona siguió hablando, la pregunta que se tira no puede retrasar a la buena
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='reconoce')
+        self._hearing = self._last = None
+        self._detector = None
+
+    def now(self):
+        """(None | 'hearing' | 'thinking', nivel de la voz de 0 a 1), para que el panel muestre que la voz llegó."""
+        last, hearing = self._last, self._hearing
+        if hearing == 'voice':
+            return 'hearing', min(1.0, self._detector.loudness / self.LOUD)
+        if hearing == 'asked' or (last is not None and not last._future.done()):
+            return 'thinking', 0.0
+        return None, 0.0
 
     def phrases(self, source, keep_going, paused=lambda: False):
         """Genera las frases que se dicen ante `source` (AudioSource abierto) mientras `keep_going()`."""
         seconds = source.CHUNK / float(source.SAMPLE_RATE)
-        detector = PhraseDetector(source.SAMPLE_RATE, source.SAMPLE_WIDTH, source.CHUNK)
+        detector = self._detector = PhraseDetector(source.SAMPLE_RATE, source.SAMPLE_WIDTH, source.CHUNK)
+        self._hearing = None
         before = max(1, int(math.ceil(self.BEFORE / seconds)))
         frames, speaking = collections.deque(maxlen=before), False
         voice = silence = 0
         asked = None
         while keep_going():
             if paused():
-                frames, speaking, asked = collections.deque(maxlen=before), False, None
+                frames, speaking, asked, self._hearing = collections.deque(maxlen=before), False, None, None
                 time.sleep(0.2)
                 continue
             chunk = source.stream.read(source.CHUNK)
@@ -119,6 +134,8 @@ class PhraseListener:
                 continue
             if voiced:
                 voice, silence, asked = voice + silence + 1, 0, None    # siguió hablando: la respuesta ya no vale
+                if voice * seconds >= self.MIN_VOICE:       # menos es un golpe: no se anuncia
+                    self._hearing = 'voice'
                 continue
             silence += 1
             quiet = silence * seconds
@@ -128,10 +145,12 @@ class PhraseListener:
                 continue
             dictating = self._is_dictating()
             if asked is None and quiet >= (self.ASK_AFTER_DICTATING if dictating else self.ASK_AFTER):
-                asked = self._ask(frames, source, self._clock() - quiet, voice * seconds)
+                asked = self._last = self._ask(frames, source, self._clock() - quiet, voice * seconds)
+                self._hearing = 'asked'
             long_phrase = len(frames) * seconds > self.LONG_PHRASE
             if quiet >= self.END_AFTER or (long_phrase and asked is not None) or (
                     not dictating and quiet >= self.END_IF_COMPLETE and self._answered(asked)):
+                self._hearing = None
                 yield asked
                 frames, speaking, asked = collections.deque(frames[-before:], maxlen=before), False, None
 
