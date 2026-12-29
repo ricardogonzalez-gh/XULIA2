@@ -161,7 +161,7 @@ pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*selecci
 levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b
 
 # Habla natural con IA local (ver ia.py)
-ia_no=^\s*(?:desactivar|apagar)\s+(?:las\s+|el\s+)?(?:sugerencias|habla\s+natural)\s*$
+ia_no=^\s*desactivar\s+(?:las\s+|el\s+)?(?:sugerencias|habla\s+natural)\s*$
 ia_sugerir=^\s*(?:activar|encender)\s+(?:las\s+)?sugerencias\s*$
 ia_ejecutar=^\s*(?:activar|encender)\s+(?:el\s+)?habla\s+natural\s*$
 activate=\b(activar|ativar)\b

@@ -33,7 +33,7 @@ def placa():
 def llama():
     exe = ruta_llama()
     if not exe:
-        return False, "falta llama-server : abre preparar_estacao.bat"
+        return False, "falta llama-server: abre preparar_estacao.bat"
     try:
         r = subprocess.run([exe, '--list-devices'], capture_output=True, text=True, timeout=60, encoding='utf-8', errors='replace',
                            creationflags=SIN_VENTANA)
