@@ -1,0 +1,237 @@
+"""Pruebas de la escucha: dónde empieza y termina una frase, cuánto se espera y cómo se pregunta.
+
+Sin micrófono ni Internet: audio fabricado, un reloj que avanza con el audio y un servidor en esta misma máquina.
+    python -m unittest tests.test_listening      (desde la raíz del repositorio)
+"""
+import array
+import http.server
+import json
+import os
+import random
+import sys
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.dont_write_bytecode = True
+import speech_recognition as sr  # noqa: E402
+
+import listening  # noqa: E402
+
+RATE = 16000
+
+
+def sound(seconds, level, syllables=False, seed=1):
+    """Ruido de `level`; con `syllables`, sube y baja cinco veces por segundo como el habla."""
+    generator = random.Random(seed)
+    values = [generator.gauss(0, 1) for _ in range(int(seconds * RATE))]
+    if syllables:
+        values = [v * (1.0 if (i / RATE * 5) % 1 < 0.7 else 0.12) for i, v in enumerate(values)]
+    return array.array('h', (max(-32768, min(32767, int(v * level))) for v in values)).tobytes()
+
+
+def quiet(seconds):
+    return sound(seconds, 30)
+
+
+def voice(seconds, level=1500):
+    return sound(seconds, level, syllables=True)
+
+
+class Stream:
+    def __init__(self, data):
+        self.data, self.position = data, 0
+
+    def read(self, samples):
+        chunk = self.data[self.position:self.position + samples * 2]
+        self.position += samples * 2
+        return chunk if len(chunk) == samples * 2 else b""
+
+    def now(self):
+        return self.position / 2 / RATE
+
+
+class Source(sr.AudioSource):
+    CHUNK, SAMPLE_RATE, SAMPLE_WIDTH = 512, RATE, 2
+
+    def __init__(self, data):
+        self.stream = Stream(data)
+
+
+class Later:
+    """Una respuesta que llega `delay` segundos (de audio) después de preguntar."""
+
+    def __init__(self, stream, delay, value):
+        self.stream, self.ready, self.value = stream, stream.now() + delay, value
+
+    def done(self):
+        return self.stream.now() >= self.ready
+
+    def result(self):
+        return self.value
+
+
+def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False):
+    """[(comienzo, fin de la voz, entrega)] de cada frase, en segundos, y cuántas veces se preguntó."""
+    source, asked = Source(data), []
+    listener = listening.PhraseListener(lambda audio, end: (end - len(audio.frame_data) / 2 / RATE, end), lambda result: complete,
+                                        lambda: dictating, clock=lambda: source.stream.now())
+
+    class Pool:
+        def submit(self, function, *arguments):
+            asked.append(function(*arguments))
+            return Later(source.stream, delay, asked[-1])
+
+    listener._pool.shutdown()
+    listener._pool = Pool()
+    found = []
+    for phrase in listener.phrases(source, lambda: True, lambda: paused(source.stream)):
+        found.append((phrase.result()[0], phrase.ended, max(source.stream.now(), phrase._future.ready)))
+    return found, len(asked)
+
+
+class WhenAPhraseEnds(unittest.TestCase):
+    def test_a_command_does_not_wait_for_the_whole_silence(self):
+        found, asked = listen(quiet(1) + voice(0.8) + quiet(2), complete=True)
+        self.assertEqual((len(found), asked), (1, 1))
+        start, ended, delivered = found[0]
+        self.assertLess(start, 1.0)
+        self.assertAlmostEqual(ended, 1.8, delta=0.12)
+        self.assertLess(delivered - ended, 0.85, "con la biblioteca eran 0,9 s de silencio más la respuesta")
+
+    def test_what_is_not_a_command_yet_waits_but_its_answer_is_ready(self):
+        found, _ = listen(quiet(1) + voice(0.8) + quiet(2), complete=False)
+        self.assertAlmostEqual(found[0][2] - found[0][1], 0.9, delta=0.08)
+
+    def test_a_pause_in_the_middle_does_not_cut_the_phrase(self):
+        found, asked = listen(quiet(1) + voice(0.6) + quiet(0.6) + voice(0.6) + quiet(2), complete=False)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(asked, 2, "la primera respuesta se tira")
+        self.assertAlmostEqual(found[0][1], 2.8, delta=0.12)
+
+    def test_dictating_never_ends_early(self):
+        found, _ = listen(quiet(1) + voice(0.6) + quiet(0.7) + voice(0.6) + quiet(2), complete=True, dictating=True, delay=0.1)
+        self.assertEqual(len(found), 1)
+
+    def test_a_slow_answer_does_not_hold_the_phrase(self):
+        found, _ = listen(quiet(1) + voice(0.6) + quiet(4), complete=True, delay=2.5)
+        self.assertAlmostEqual(found[0][2] - found[0][1], 0.25 + 2.5, delta=0.1)
+
+    def test_two_phrases(self):
+        found, _ = listen(quiet(1) + voice(0.6) + quiet(1.3) + voice(0.6) + quiet(2), complete=True)
+        self.assertEqual(len(found), 2)
+        self.assertGreater(found[1][0], found[0][1])
+
+    def test_nobody_loses_the_end_of_a_very_long_phrase(self):
+        found, _ = listen(quiet(1) + voice(18) + quiet(0.3) + voice(3) + quiet(2), dictating=True)
+        self.assertEqual(len(found), 1)
+        found, _ = listen(quiet(1) + voice(18) + quiet(0.6) + voice(3) + quiet(2), dictating=True)
+        self.assertEqual(len(found), 2, "pasados 15 s basta una pausa corta")
+
+
+class WhatIsVoice(unittest.TestCase):
+    def test_a_short_word_is_heard_and_a_click_is_not(self):
+        self.assertEqual(len(listen(quiet(1) + voice(0.3, 3000) + quiet(2))[0]), 1)
+        self.assertEqual(len(listen(quiet(1) + sound(0.05, 3000) + quiet(2))[0]), 0)
+
+    def test_a_weak_voice_is_heard(self):
+        self.assertEqual(len(listen(quiet(1) + voice(0.8, 120) + quiet(2))[0]), 1)
+
+    def test_the_word_right_after_a_long_phrase_is_not_lost(self):
+        found, _ = listen(quiet(1) + voice(5, 3000) + quiet(1) + voice(0.5, 400) + quiet(2))
+        self.assertEqual(len(found), 2, "el umbral no puede subir con la voz")
+
+    def test_a_noise_that_starts_and_stays_becomes_background(self):
+        found, _ = listen(quiet(2) + sound(12, 400) + sound(1, 400) + sound(0.8, 3000, syllables=True) + sound(3, 400))
+        self.assertLessEqual(len(found), 2)
+        self.assertAlmostEqual(found[-1][1], 15.8, delta=0.2)
+
+    def test_the_pause_does_not_listen(self):
+        found, asked = listen(quiet(1) + voice(1) + quiet(2), paused=lambda stream: stream.read(8000) is None or stream.now() < 3)
+        self.assertEqual((found, asked), ([], 0))
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    connections, posts, status, close_after = 0, [], 200, False
+
+    def setup(self):
+        type(self).connections += 1
+        super().setup()
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).posts.append((self.path, body[:4]))
+        answer = ('{"result":[]}\n' + json.dumps({"result": [{"alternative": [{"transcript": "tres"}], "final": True}]})).encode()
+        self.send_response(self.status)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+        if self.close_after:
+            self.close_connection = True      # como Google con las que llevan rato sin usarse
+
+    def log_message(self, *arguments):
+        pass
+
+
+class AskingGoogle(unittest.TestCase):
+    AUDIO = sr.AudioData(voice(0.5), RATE, 2)
+
+    def setUp(self):
+        self.handler = type("Handler", (Server,), {"posts": []})
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        recognizer = sr.Recognizer()
+        recognizer.operation_timeout = 3
+        self.google = listening.GoogleSpeech(recognizer, f"http://127.0.0.1:{self.server.server_port}/recognize")
+        self.google._behind_proxy = lambda: False
+
+    def tearDown(self):
+        for connection, _ in self.google._idle:
+            connection.close()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_the_connection_is_reused(self):
+        self.assertEqual([self.google.recognize(self.AUDIO, "pt-BR") for _ in range(3)], ["tres"] * 3)
+        self.assertEqual(self.handler.connections, 1)
+        path, start = self.handler.posts[0]
+        self.assertIn("lang=pt-BR", path)
+        self.assertEqual(start, b"fLaC")
+
+    def test_opening_it_while_the_person_speaks(self):
+        self.google.warm()
+        deadline = time.time() + 2
+        while not self.google._idle and time.time() < deadline:
+            time.sleep(0.01)
+        self.google.warm()
+        self.google.recognize(self.AUDIO, "es-ES")
+        self.assertEqual(self.handler.connections, 1)
+
+    def test_a_connection_closed_by_the_server_is_not_a_network_failure(self):
+        self.handler.close_after = True
+        self.assertEqual([self.google.recognize(self.AUDIO, "es") for _ in range(2)], ["tres"] * 2)
+        self.assertEqual(self.handler.connections, 2)
+
+    def test_failures_are_told(self):
+        self.handler.status = 503
+        with self.assertRaises(sr.RequestError):
+            self.google.recognize(self.AUDIO, "es")
+        self.assertEqual(self.google._idle, [])
+
+    def test_a_short_word_travels_with_silence(self):
+        audio = self.google._completed(self.AUDIO)
+        self.assertAlmostEqual(len(audio.frame_data) / 2 / RATE, 3.0, delta=0.01)
+        self.assertTrue(audio.frame_data.startswith(self.AUDIO.frame_data))
+        self.assertFalse(any(audio.frame_data[len(self.AUDIO.frame_data):]))
+        long_audio = sr.AudioData(bytes(RATE * 2 * 5), RATE, 2)
+        self.assertAlmostEqual(len(self.google._completed(long_audio).frame_data) / 2 / RATE, 5.65, delta=0.01)
+
+    def test_the_voice_never_travels_in_the_clear(self):
+        self.assertTrue(listening.GOOGLE_ENDPOINT.startswith("https://"))
+
+
+if __name__ == "__main__":
+    unittest.main()

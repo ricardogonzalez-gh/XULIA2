@@ -46,6 +46,7 @@ import tempfile
 from numbered_buttons import NumberedButtons, spoken_number
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
+from listening import GoogleSpeech, PhraseListener
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -411,8 +412,12 @@ pyautogui.FAILSAFE = False
 class VoiceControlAssistant:
     def __init__(self, idioma=None):
         self.recognizer = sr.Recognizer()
-        # Escucha: el hilo del micrófono deja aquí cada frase y otro hilo la reconoce
-        self._audio_queue = Queue()
+        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
+        # Escucha (ver listening.py): un hilo lee el micrófono y deja aquí cada frase, que ya se está reconociendo
+        self._phrase_queue = Queue()
+        self._google = GoogleSpeech(self.recognizer)
+        self._listener = PhraseListener(self._recognize_phrase, self._phrase_is_complete,
+                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started)
         self._mic_failed = False          # ya se avisó de que el micrófono no responde
         self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
         self._mouse_held = False          # "ratón mantener"
@@ -1409,7 +1414,7 @@ class VoiceControlAssistant:
                 traceback.print_exc()
 
     # --- Escucha ---
-    # Dos hilos: uno solo lee el micrófono y otro reconoce. En un mismo hilo, mientras se esperaba la
+    # Un hilo solo lee el micrófono y otros reconocen (listening.py). En un mismo hilo, mientras se esperaba la
     # respuesta de Google nadie leía el micrófono y se perdía el comienzo de la frase siguiente.
     MIC_RETRY_SECONDS = (2, 5, 10)   # esperas entre intentos de abrir el micrófono
     GOOGLE_TIMEOUT = 6               # sin límite, una conexión colgada dejaba el programa sordo
@@ -1435,49 +1440,24 @@ class VoiceControlAssistant:
             time.sleep(self.MIC_RETRY_SECONDS[min(attempt, len(self.MIC_RETRY_SECONDS) - 1)])
             attempt += 1
 
-    def _tune_recognizer(self):
-        """Umbrales de la detección de frases."""
-        self.recognizer.dynamic_energy_threshold = True
-        self.recognizer.energy_threshold = 150
-        # silencio que termina la frase: con menos se cortan las frases con pausas cortas
-        self.recognizer.pause_threshold = 0.9
-        self.recognizer.non_speaking_duration = 0.9
-        # Mínimo de voz para aceptar una frase; lo más corto se DESCARTA sin reconocerlo. Con 0,5 s se perdían
-        # "enter", "tab", "copiar", "dos"... Con 0,15 s pasan y los golpes (clics, teclas) siguen fuera.
-        self.recognizer.phrase_threshold = 0.15
-        self.recognizer.operation_timeout = self.GOOGLE_TIMEOUT
-
     def _open_microphone(self):
         if self.mic_index is not None:
             return sr.Microphone(device_index=self.mic_index)
         return sr.Microphone()
 
     def _capture_from_microphone(self):
-        """Lee frases del micrófono y las deja en `_audio_queue`. Sale con una excepción si el micrófono falla."""
+        """Lee frases del micrófono y las deja en `_phrase_queue`. Sale con una excepción si el micrófono falla."""
         source = self._open_microphone().__enter__()
         # SpeechRecognition no avisa si no pudo abrir el dispositivo: deja `stream` en None
         if source.stream is None:
             raise OSError("no se pudo abrir el micrófono")
         try:
-            try:
-                self.recognizer.adjust_for_ambient_noise(source, duration=1.2)
-            except OSError:
-                raise
-            except Exception as exc:
-                print("No se pudo ajustar ruido ambiente:", exc)
-            self._tune_recognizer()
             self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
             self._mic_failed = False
-            while self.running:
-                # en pausa no se escucha: ni se graba ni se envía nada a reconocer
-                if not self.active and time.time() < self.silenced_until:
-                    time.sleep(0.5)
-                    continue
-                try:
-                    audio = self.recognizer.listen(source, timeout=6)
-                except sr.WaitTimeoutError:
-                    continue
-                self._audio_queue.put((audio, time.time()))
+            # en pausa no se escucha: ni se graba ni se envía nada a reconocer
+            for phrase in self._listener.phrases(source, lambda: self.running,
+                                                 lambda: not self.active and time.time() < self.silenced_until):
+                self._phrase_queue.put(phrase)
         finally:
             try:
                 source.__exit__(None, None, None)
@@ -1485,31 +1465,63 @@ class VoiceControlAssistant:
                 pass
 
     def _recognize_loop(self):
+        """Entrega las frases en el orden en que se dijeron."""
         while self.running:
             try:
-                audio, captured_end = self._audio_queue.get(timeout=0.5)
+                phrase = self._phrase_queue.get(timeout=0.5)
             except Empty:
                 continue
             try:
-                self._process_audio(audio, captured_end)
+                self._process_phrase(phrase)
             except Exception as exc:
                 print("Error al reconocer:", exc)
                 traceback.print_exc()
 
-    def _process_audio(self, audio, captured_end):
-        """Reconoce una frase y la pasa al hilo de comandos, con el instante en que se dijo."""
-        # quita del audio la voz de respuesta que el micrófono haya oído
+    def _voice_started(self):
+        if self.recognition_engine != 'vosk':
+            self._google.warm()
+
+    def _recognize_phrase(self, audio, captured_end):
+        """(motor, texto), o None si solo se oyó la propia voz de respuesta. Se llama desde listening.py."""
         audio = self.speaker.without_own_voice(audio, captured_end)
-        if audio is None:
-            return
-        engine_used, text = self._recognize_audio(audio)
+        return None if audio is None else self._recognize_audio(audio)
+
+    def _phrase_is_complete(self, result):
+        """¿Lo reconocido ya es un comando entero (o un número, con números en pantalla)? Entonces no se espera más."""
+        text = (self._strip_command_prefix(result[1]) if result else '').strip()
         if not text:
+            return False
+        if self.active and self.button_mode and (spoken_number(text) is not None or self._BUTTONS_CANCEL.fullmatch(text)):
+            return True
+        if self.active and self.grid.visible:
+            number = self._GRID_NUMBER.fullmatch(text)
+            if self._GRID_CANCEL.fullmatch(text) or (number and number_from_words(number.group("number"))):
+                return True
+        return self._get_recognized_command(text) is not None
+
+    MIN_VOICE_TO_TELL = 0.3    # s: lo más corto que no se entiende suele ser un ruido, no alguien hablando
+
+    def _process_phrase(self, phrase):
+        """Pasa al hilo de comandos una frase ya reconocida, con el instante en que se dijo."""
+        result = phrase.result()
+        if result is None:
+            return
+        engine, text = result
+        self._phrase_heard(engine, bool(text), phrase.voice, time.time() - phrase.ended)
+        if not text:
+            # sin esto la frase se perdía en silencio y solo quedaba repetirla sin saber por qué
+            if self.active and phrase.voice >= self.MIN_VOICE_TO_TELL:
+                self._panel_last = (time.time(), '', 'refused')
             return
         # desactivado, solo se atiende "activar"
         if not self.active and self._get_recognized_command(text) != 'activate':
             return
-        self._show_recognition_system_message(engine_used, text)
-        self.command_queue.put((text, captured_end))
+        self._show_recognition_system_message(engine, text)
+        self.command_queue.put((text, phrase.ended))
+
+    def _phrase_heard(self, engine, understood, voice, delay):
+        """Diario de la escucha: cuánto se tardó y si se perdió, nunca qué se dijo."""
+        print(f"Escucha: {'entendida' if understood else 'SIN TEXTO'} ({engine}), {voice:.1f} s de voz, {delay:.2f} s de espera")
 
     def _recognize_audio(self, audio):
         engine = getattr(self, 'recognition_engine', 'auto')
@@ -1537,7 +1549,7 @@ class VoiceControlAssistant:
             """Google; si no hay red (o no responde a tiempo), Vosk, que es local."""
             if not (vosk_ready and time.time() < self._google_down_until):
                 try:
-                    text = self.recognizer.recognize_google(audio, language=self.language)
+                    text = self._google.recognize(audio, self.language)
                     self._google_answered(True, vosk_ready)
                     return ('google', text)
                 except sr.UnknownValueError:
@@ -2984,9 +2996,7 @@ class VoiceControlAssistant:
             self._panel_last = (time.time(), stripped, 'refused')
             self.notify("Di un número o «cancelar»", toast=False)
             return True
-        # _heard_at es cuando acabó la captura, que incluye el silencio final
-        said_at = self._heard_at - self.recognizer.pause_threshold
-        if self.numbered_buttons.click(number, said_at):
+        if self.numbered_buttons.click(number, self._heard_at):
             self._buttons_renumber(self.numbered_buttons.renew_after_click)
         elif self.numbered_buttons.window_changed:
             self.notify(self.numbered_buttons.reason)

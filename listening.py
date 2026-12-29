@@ -1,0 +1,244 @@
+"""Escucha de XULIA2: cuándo empieza y termina una frase, y cómo se le pregunta a Google sin esperar de más.
+
+Con `Recognizer.listen` cada comando tardaba 0,9 s de silencio + ~0,55 s de Google. Bajar el silencio sin más
+no sirve: con 0,5 s se cortaba una de cada ocho frases de prueba (las dictadas, que tienen pausas). Aquí:
+
+  - PhraseDetector separa voz y fondo con el nivel de los últimos segundos. La biblioteca sube su umbral
+    MIENTRAS se habla, así que una frase larga, o la que sigue enseguida, podía quedar por debajo y salir cortada;
+  - PhraseListener pregunta a Google en cuanto hay un silencio corto, sin dejar de escuchar. Si la persona sigue
+    hablando, esa respuesta se tira y no se pierde nada. Si lo dicho ya es un comando entero, la frase termina
+    ahí; si no, se espera el silencio de siempre, con la respuesta ya lista;
+  - GoogleSpeech usa https (la biblioteca envía la voz por http, sin cifrar) y mantiene abierta la conexión, que
+    es lo que hace que cifrar no cueste tiempo.
+
+Sin ventanas ni micrófono: todo se prueba con audio de archivo (tests/test_listening.py).
+"""
+import audioop
+import collections
+import http.client
+import math
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
+
+import speech_recognition as sr
+
+GOOGLE_ENDPOINT = "https://www.google.com/speech-api/v2/recognize"
+
+
+class PhraseDetector:
+    """¿Hay voz en este trozo de audio? Compara su nivel con el fondo de los últimos segundos."""
+
+    WINDOW = 2.5        # s de audio con los que se estima el fondo
+    START = 1.8         # veces el fondo para que empiece una frase...
+    KEEP = 1.5          # ...y para que siga (el final de las palabras es más débil que el comienzo)
+    MIN_LEVEL = 25      # por debajo de esto es silencio aunque el fondo sea cero
+    START_CHUNKS = 2    # trozos seguidos con voz: uno solo es un golpe o un clic
+
+    def __init__(self, sample_rate, sample_width, chunk):
+        self.width = sample_width
+        self.seconds = chunk / float(sample_rate)
+        self._levels = collections.deque(maxlen=max(8, int(self.WINDOW / self.seconds)))
+        self._run = 0
+
+    def voiced(self, chunk, speaking):
+        level = audioop.rms(chunk, self.width)
+        self._levels.append(level)
+        ordered = sorted(self._levels)
+        background = ordered[len(ordered) // 10]    # hasta en una frase sin pausas hay trozos casi callados
+        if level <= max(self.MIN_LEVEL, background * (self.KEEP if speaking else self.START)):
+            self._run = 0
+            return False
+        self._run += 1
+        return speaking or self._run >= self.START_CHUNKS
+
+
+class Phrase:
+    """Una frase ya terminada. `result()` espera, si hace falta, a que se acabe de reconocer."""
+
+    def __init__(self, future, ended, voice):
+        self._future = future
+        self.ended = ended     # instante en que se dejó de hablar
+        self.voice = voice     # segundos de voz
+
+    def result(self):
+        return self._future.result()
+
+
+class PhraseListener:
+    """Lee el micrófono y entrega frases. Todo lo que decide el asistente entra por funciones:
+
+    recognize(audio, instante) -> lo que devuelva se entrega con la frase (se llama en otro hilo)
+    is_complete(resultado)     -> True si ya es un comando entero y no hay que esperar más
+    is_dictating()             -> True en el dictado
+    on_voice()                 -> empezó una frase (para ir abriendo la conexión)
+    """
+
+    ASK_AFTER = 0.25            # s de silencio para preguntar sin dejar de escuchar
+    ASK_AFTER_DICTATING = 0.45  # dictando hay muchas pausas cortas: preguntar en todas sería derrochar
+    END_IF_COMPLETE = 0.5       # s de silencio que bastan si lo dicho ya es un comando
+    END_AFTER = 0.9             # s de silencio que terminan cualquier frase
+    MIN_VOICE = 0.15            # s de voz: menos es un golpe ("enter" y "tab" duran más)
+    LONG_PHRASE = 15            # s: a partir de aquí basta una pausa corta (Google no acepta audios muy largos)
+    BEFORE = 0.4                # s de audio que se guardan de antes de la voz
+
+    def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time):
+        self._recognize = recognize
+        self._is_complete = is_complete
+        self._is_dictating = is_dictating
+        self._on_voice = on_voice or (lambda: None)
+        self._clock = clock
+        # dos: si la persona siguió hablando, la pregunta que se tira no puede retrasar a la buena
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='reconoce')
+
+    def phrases(self, source, keep_going, paused=lambda: False):
+        """Genera las frases que se dicen ante `source` (AudioSource abierto) mientras `keep_going()`."""
+        seconds = source.CHUNK / float(source.SAMPLE_RATE)
+        detector = PhraseDetector(source.SAMPLE_RATE, source.SAMPLE_WIDTH, source.CHUNK)
+        before = max(1, int(math.ceil(self.BEFORE / seconds)))
+        frames, speaking = collections.deque(maxlen=before), False
+        voice = silence = 0
+        asked = None
+        while keep_going():
+            if paused():
+                frames, speaking, asked = collections.deque(maxlen=before), False, None
+                time.sleep(0.2)
+                continue
+            chunk = source.stream.read(source.CHUNK)
+            if not chunk:
+                return
+            voiced = detector.voiced(chunk, speaking)
+            frames.append(chunk)
+            if not speaking:
+                if voiced:
+                    frames, speaking, asked = list(frames), True, None
+                    voice, silence = detector.START_CHUNKS, 0
+                    self._on_voice()
+                continue
+            if voiced:
+                voice, silence, asked = voice + silence + 1, 0, None    # siguió hablando: la respuesta ya no vale
+                continue
+            silence += 1
+            quiet = silence * seconds
+            if voice * seconds < self.MIN_VOICE:
+                if quiet >= self.ASK_AFTER:
+                    frames, speaking = collections.deque(frames[-before:], maxlen=before), False
+                continue
+            dictating = self._is_dictating()
+            if asked is None and quiet >= (self.ASK_AFTER_DICTATING if dictating else self.ASK_AFTER):
+                asked = self._ask(frames, source, self._clock() - quiet, voice * seconds)
+            long_phrase = len(frames) * seconds > self.LONG_PHRASE
+            if quiet >= self.END_AFTER or (long_phrase and asked is not None) or (
+                    not dictating and quiet >= self.END_IF_COMPLETE and self._answered(asked)):
+                yield asked
+                frames, speaking, asked = collections.deque(frames[-before:], maxlen=before), False, None
+
+    def _ask(self, frames, source, ended, voice):
+        audio = sr.AudioData(b"".join(frames), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
+        return Phrase(self._pool.submit(self._recognize, audio, self._clock()), ended, voice)
+
+    def _answered(self, phrase):
+        future = phrase._future
+        try:
+            return future.done() and bool(self._is_complete(future.result()))
+        except Exception:
+            return False    # el error lo verá quien recoja la frase
+
+
+class GoogleSpeech:
+    """El mismo servicio de `Recognizer.recognize_google`, por https y con la conexión abierta entre frases."""
+
+    IDLE = 60           # s: una conexión sin usar más tiempo puede estar muerta (suspensión, cambio de red)
+    # Google no entiende una palabra suelta si el audio es corto: de 14 números dichos solos ("tres", "doce")
+    # reconocía 2; completado con silencio hasta 3 s, 12. Y sin silencio al final se come la última sílaba.
+    # El silencio se añade aquí, no se espera.
+    MIN_AUDIO = 3.0     # s
+    MIN_TAIL = 0.65     # s de silencio añadido al final
+
+    def __init__(self, recognizer, endpoint=GOOGLE_ENDPOINT):
+        self._recognizer = recognizer       # de él salen `operation_timeout` y, si hay proxy, la petición
+        self._endpoint = endpoint
+        self._url = urlsplit(endpoint)
+        self._idle = []                     # [(conexión, último uso)]
+        self._lock = threading.Lock()
+        try:
+            from speech_recognition.recognizers import google
+            self._google = google if hasattr(google, 'create_request_builder') else None
+        except ImportError:
+            self._google = None
+
+    def recognize(self, audio, language):
+        """El texto. sr.UnknownValueError si no se entendió; sr.RequestError si no se pudo preguntar."""
+        audio = self._completed(audio)
+        if self._google is None or self._behind_proxy():
+            return self._recognizer.recognize_google(audio, language=language, endpoint=self._endpoint)
+        request = self._google.create_request_builder(endpoint=self._endpoint, language=language).build(audio)
+        answer = self._post(request.selector, request.data, dict(request.header_items()))
+        return self._google.OutputParser(show_all=False, with_confidence=False).parse(answer)
+
+    def _completed(self, audio):
+        """El audio con silencio al final."""
+        duration = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+        silence = int(max(self.MIN_TAIL, self.MIN_AUDIO - duration) * audio.sample_rate) * audio.sample_width
+        return sr.AudioData(audio.frame_data + bytes(silence), audio.sample_rate, audio.sample_width)
+
+    def warm(self):
+        """Abre la conexión mientras la persona aún habla: al terminar ya está lista."""
+        with self._lock:
+            if any(time.time() - used < self.IDLE for _, used in self._idle):
+                return
+        if self._google is not None and not self._behind_proxy():
+            threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self):
+        try:
+            self._give(self._connect())
+        except Exception:
+            pass    # sin red: se sabrá al preguntar
+
+    def _behind_proxy(self):
+        return bool(getproxies().get(self._url.scheme)) and not proxy_bypass(self._url.hostname)
+
+    def _connect(self):
+        kind = http.client.HTTPSConnection if self._url.scheme == 'https' else http.client.HTTPConnection
+        connection = kind(self._url.netloc, timeout=self._recognizer.operation_timeout)
+        connection.connect()
+        return connection
+
+    def _take(self):
+        """Una conexión abierta y reciente, o None."""
+        with self._lock:
+            while self._idle:
+                connection, used = self._idle.pop()
+                if time.time() - used < self.IDLE:
+                    return connection
+                connection.close()
+        return None
+
+    def _give(self, connection):
+        with self._lock:
+            self._idle.append((connection, time.time()))
+
+    def _post(self, path, body, headers):
+        connection = self._take()
+        reused = connection is not None
+        while True:
+            try:
+                connection = connection or self._connect()
+                connection.request('POST', path, body=body, headers=headers)
+                response = connection.getresponse()
+                answer = response.read().decode('utf-8')
+            except (OSError, http.client.HTTPException) as exc:
+                if connection is not None:
+                    connection.close()
+                if reused and not isinstance(exc, TimeoutError):
+                    connection, reused = None, False    # Google cierra las que no se usan: se repite con una nueva
+                    continue
+                raise sr.RequestError(f"{type(exc).__name__}: {exc}")
+            if response.status != 200:
+                connection.close()
+                raise sr.RequestError(f"HTTP {response.status}")
+            self._give(connection)
+            return answer

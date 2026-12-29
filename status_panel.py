@@ -60,7 +60,7 @@ TEXTS = {
                     "los números vuelven para el siguiente · «cancelar» sale", "di el número"),
         'inactive': ("DESACTIVADA", "No ejecuto comandos", "Di «activar» para volver", "di «activar»"),
         'paused': ("EN PAUSA", "Silencio temporal", "Después quedará desactivada: di «activar»", "en pausa"),
-        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
+        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
         'inactive_state': "desactivada", 'paused_state': "en pausa",
     },
     'pt': {
@@ -76,7 +76,7 @@ TEXTS = {
                     "os números voltam para o próximo · «cancelar» sai", "diga o número"),
         'inactive': ("DESATIVADA", "Não executo comandos", "Diga «ativar» para voltar", "diga «ativar»"),
         'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica desativada: diga «ativar»", "em pausa"),
-        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
+        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
         'inactive_state': "desativada", 'paused_state': "em pausa",
     },
 }
@@ -228,8 +228,12 @@ class PanelState:
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
 
+    def fresh(self, now):
+        """¿Aún se muestra lo último? Sin texto, solo si hay que decir que no se entendió."""
+        return (bool(self.heard) or self.verdict == 'refused') and (now - self.heard_time) < LAST_SECONDS
+
     def key(self, now):
-        fresh = bool(self.heard) and (now - self.heard_time) < LAST_SECONDS
+        fresh = self.fresh(now)
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
                 self.verdict if fresh else None, tuple(self.chips))
 
@@ -344,9 +348,11 @@ class StatusPanel:
     def _render(self, state, now, show_hint):
         t = texts_for(state.language)
         name, how, leave, rest = t[state.mode]
-        fresh = bool(state.heard) and (now - state.heard_time) < LAST_SECONDS
+        fresh = state.fresh(now)
         heard = state.heard if fresh else ''
         verdict = state.verdict if fresh else None
+        if fresh and not heard:
+            rest = t['repeat']      # también dictando: ahí perder una frase es perder texto
         signal = signal_for(state.mode, verdict)
         left, top, right, bottom = _work_area()
         x, y = left + self._px(MARGEN), bottom - self._px(ALTO + 10)
