@@ -48,11 +48,11 @@ POLL_MS = 300
 # modo -> (nombre, cómo actuar, cómo salir, reposo)
 TEXTS = {
     'es': {
-        'command': ("COMANDO", "«modo dictado» para escribir", "«mostrar botones» o «mostrar rejilla» para usar el ratón", "di un comando"),
+        'command': ("COMANDO", "«mostrar comandos»: todo lo que puedes decir · «modo dictado» para escribir", "«mostrar botones» o «mostrar rejilla» para usar el ratón", "di un comando"),
         'dictation': ("DICTADO", "Lo que digas se escribe en la ventana activa",
                       "«salir del modo dictado» para volver a los comandos", "dictando…"),
         'spell': ("DELETREAR", "Di una letra: «alicante» a, «bilbao» b, «roma» r…",
-                  "«salir del modo deletrear» para volver", "di una letra"),
+                  "«listo» para terminar · «mostrar comandos»: todas las letras", "di una letra"),
         'accent': ("ACENTO", "Di la vocal como al deletrear: «alicante» para á", "", "di la vocal"),
         'grid': ("REJILLA", "Di «casilla N» (1 a 300) para mover el cursor; «posición 1-9» afina",
                  "«cancelar» para cerrarla", "di «casilla N»"),
@@ -64,12 +64,12 @@ TEXTS = {
         'inactive_state': "desactivada", 'paused_state': "en pausa",
     },
     'pt': {
-        'command': ("COMANDO", "«modo ditado» para escrever", "«mostrar botões» ou «mostrar grade» para usar o mouse", "diga um comando"),
+        'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer · «modo ditado» para escrever", "«mostrar botões» ou «mostrar grade» para usar o mouse", "diga um comando"),
         'dictation': ("DITADO", "O que você disser é escrito na janela ativa",
                       "«sair do ditado» para voltar aos comandos", "ditando…"),
-        'spell': ("SOLETRAR", "Diga uma letra: «alicante» a, «bilbao» b, «roma» r…",
-                  "«sair do modo soletrar» para voltar", "diga uma letra"),
-        'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alicante» para á", "", "diga a vogal"),
+        'spell': ("SOLETRAR", "Diga uma letra: «alfa» a, «bravo» b, «romeu» r…",
+                  "«pronto» para terminar · «mostrar comandos»: todas as letras", "diga uma letra"),
+        'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alfa» para á", "", "diga a vogal"),
         'grid': ("GRADE", "Diga «célula N» (1 a 300) para mover o cursor; «posição 1-9» ajusta",
                  "«cancelar» para fechá-la", "diga «célula N»"),
         'buttons': ("BOTÕES", "Diga o número para clicar (por exemplo «doze» ou «número doze»)",

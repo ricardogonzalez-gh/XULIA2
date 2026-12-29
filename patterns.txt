@@ -203,7 +203,7 @@ deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b|^\s*(?:(?:xulia|x[ú
 pause=\b(pausar|silenciar|temporalmente|deshabilitar temporalmente|desativar temporariamente)\b
 
 # Spelling mode activation
-salir_modo_deletrear=\b(salir del modo deletrear|salir modo deletrear|salir del modo deletrear)\b
+salir_modo_deletrear=\b(salir del modo deletrear|salir modo deletrear)\b|^\s*(?:listo|terminar|finalizar)\s*$
 modo_deletrear=\b(modo deletrear|modo deletrear)\b
 
 # Spelling single-letter commands (no 'tecla' prefix) - map to letters

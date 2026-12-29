@@ -56,7 +56,7 @@ def assistant(language):
     result._scroller = mock.Mock(direction=None)
     result.grid = mock.Mock(visible=False)
     result.notify = mock.Mock(return_value=None)
-    result._spell_allowed = {"alicante", "roma", "espacio"}
+    result._blind = set()
     result.ran = []
     for key in result._command_handlers:
         result._command_handlers[key] = lambda m, t, n, key=key: result.ran.append(key) or True

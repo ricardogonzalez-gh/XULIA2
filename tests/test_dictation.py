@@ -68,12 +68,12 @@ class Writing(unittest.TestCase):
     """_dictate_text: qué se pega, qué se pulsa y qué se recuerda."""
     def setUp(self):
         self.who = who = xulia2.VoiceControlAssistant.__new__(xulia2.VoiceControlAssistant)
-        self.done, self.document, self.window = [], None, 7
-        who.dictation_replacements, who.literal_word, who.last_phrases, who._dictated = PT, "literal", [], None
+        self.done, self.document, self.window, self.title = [], None, 7, "Documento"
+        who.dictation_replacements, who.literal_word, who.last_phrases, who._dictated, who._blind = PT, "literal", [], None, set()
         who.notify, who._end_selection = mock.Mock(), mock.Mock()
         who._paste_text = lambda text, settle=0: self.done.append(text) or True
         user32 = mock.Mock(GetForegroundWindow=lambda: self.window)
-        for target, name, value in ((xulia2.ctypes, "windll", mock.Mock(user32=user32)), (xulia2, "in_google_docs", lambda: False),
+        for target, name, value in ((xulia2.ctypes, "windll", mock.Mock(user32=user32)), (xulia2, "in_google_docs", lambda: False), (xulia2, "window_title", lambda window: self.title),
                                     (xulia2, "Document", lambda: mock.Mock(before=lambda count: self.document)),
                                     (xulia2.pyautogui, "press", lambda key, **more: self.done.append((key, more.get("presses", 1))))):
             patcher = mock.patch.object(target, name, value)
@@ -93,9 +93,32 @@ class Writing(unittest.TestCase):
 
     def test_another_window_does_not_continue_the_previous_one(self):
         self.who._dictate_text("tudo certo")
-        self.window = 8
+        self.title = "Otro documento"
         self.who._dictate_text("obrigado")
         self.assertEqual(self.done, ["tudo certo", "obrigado"])
+
+    def test_an_empty_field_after_sending_starts_again(self):
+        """Un chat: se escribe, se envía con un clic y el campo vuelve a estar vacío de verdad."""
+        self.document = ""
+        self.who._paste_text = lambda text, settle=0: self.done.append(text) or setattr(self, "document", self.document + text) or True
+        self.who._dictate_text("tudo certo")
+        self.document = ""
+        self.who._dictate_text("até logo")
+        self.assertEqual(self.done, ["Tudo certo", "Até logo"])
+
+    def test_spelling_in_the_middle_of_a_dictation(self):
+        """La palabra deletreada queda separada de las de los lados, y al terminar se sigue dictando."""
+        who, who.dictation_mode, who.spell_mode = self.who, True, False
+        who._update_tray_icon = mock.Mock()
+        who._dictate_text("tudo certo")
+        who._enter_spelling()
+        self.assertEqual((who.dictation_mode, who.spell_mode), (False, True))
+        self.done.append("abc")
+        who._leave_spelling()
+        self.assertEqual((who.dictation_mode, who.spell_mode), (True, False))
+        who._dictate_text("obrigado")
+        self.assertEqual("".join(self.done), "tudo certo abc obrigado")
+        self.assertIs(who._leave_spelling(), False)
 
     def test_what_is_on_the_screen_wins_over_what_was_dictated(self):
         self.who._dictate_text("tudo certo")

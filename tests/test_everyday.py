@@ -51,7 +51,7 @@ def assistant(language="pt-BR"):
     result.dictation_mode = result.spell_mode = result.button_mode = result._single_shift = False
     result._pending_repeat = result._panel_last = result._correction_window = result.pending_accent = result.mouse_direction = None
     result.grid, result.speaker, result.icon = mock.Mock(visible=False), mock.Mock(), None
-    result.notify, result._spell_allowed = mock.Mock(return_value=None), {"alicante"}
+    result.notify, result._dictated, result._blind = mock.Mock(return_value=None), None, set()
     result._scroller = everyday.PageScroller(turn=mock.Mock())
     result._snapper, result._editor = mock.Mock(), mock.Mock()
     result._editor.words.return_value = result._editor.lines.return_value = result._editor.paragraphs.return_value = 1
@@ -59,6 +59,17 @@ def assistant(language="pt-BR"):
 
 
 class Spoken(unittest.TestCase):
+    def test_spelling_a_name(self):
+        """"uma maiúscula" es solo para la letra siguiente, también con acento; y al final "pronto"."""
+        who = assistant()
+        who._paste_text = lambda text, settle=0: self.pressed.append(text) or True
+        for said in ("modo soletrar", "uma maiúscula", "alfa", "bravo", "maiúscula", "acento", "alfa", "apagar", "pronto"):
+            who._handle_command(said)
+        self.assertEqual(self.pressed, ["shift-abajo", "shift-arriba", "A", "b", "shift-abajo", "shift-arriba", "Á", "backspace"])
+        self.assertFalse(who.spell_mode)
+        who._handle_command("pronto")
+        self.assertEqual(who._panel_last[2], "refused")
+
     def setUp(self):
         self.keys, self.pressed = mock.Mock(), []
         self.keys.hotkey = lambda *keys: self.pressed.append("+".join(keys))

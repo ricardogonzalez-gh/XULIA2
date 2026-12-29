@@ -196,7 +196,7 @@ deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|so
 pause=^\s*(?:pausar|silenciar|desativar temporariamente)\s*$
 
 # Spelling mode activation
-salir_modo_deletrear=\b(sair do modo soletrar|sair do soletrar)\b
+salir_modo_deletrear=\b(sair do modo soletrar|sair do soletrar)\b|^\s*(?:pronto|concluir|terminar|finalizar)\s*$
 modo_deletrear=\b(modo soletrar)\b
 
 # Spelling single-letter commands (no 'tecla' prefix) - map to letters

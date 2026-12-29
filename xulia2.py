@@ -42,14 +42,14 @@ from collections import OrderedDict
 from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
-import tempfile
-from numbered_buttons import NumberedButtons, _in_time, spoken_number
+from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_title
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
 import everyday
+from help_sheet import HelpSheet
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -439,7 +439,7 @@ class VoiceControlAssistant:
         self.mouse_speed_idx = 2
         self.mouse_speed_steps = [4, 8, 12, 20, 36, 60]
         self.last_phrases = []
-        self._dictated = None             # (ventana, final de lo escrito), para donde no se puede leer el texto
+        self._blind = set()               # ventanas cuyo texto siempre parece vacío
         self.silenced_until = 0
         self.language = resolve_language(idioma)
         # Voz de respuesta: avisos hablados de los eventos importantes (ver speech.py). Apagable con
@@ -471,16 +471,6 @@ class VoiceControlAssistant:
         self.clipboard_slots = [None] * 10
         # initialize handlers mapping after commands are built
         self._init_command_handlers()
-        # Build spell-mode allowed keys set
-        self._spell_allowed = set([
-            'alicante','bilbao','cadiz','dinamarca','espana','francia','gerona','huelva','italia','jaen',
-            'kilo','llamar','madrid','navarra','oviedo','portugal','queso','roma','sevilla','toledo','unico','valencia','uvedoble',
-            'equis','yugoslavia','zaragoza','nono','espacio',
-            'comillas','comillassimples','mas','menos','asterisco','dolar','abrirparentesis','cerrarparentesis','abrirllave','cerrarllave',
-            'abrircorchete','cerrarcorchete','subrayado','subrrayado','barrainvertida','barra','arroba','porcentaje','sostenido','euro','mayorque','menorque','iguala','ampersan',
-            'abrirexclamacion','cerrarexclamacion','abririnterrogacion','cerrarinterrogacion','barravertical','cerilla','primero','primera','angulo',
-            'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis'
-        ])
         self.command_queue = Queue()
         self.icon = None
         self.running = True
@@ -497,7 +487,6 @@ class VoiceControlAssistant:
         # Correction window state
         self._correction_window = None
         # Help window state
-        self._help_window = None
         self._correction_entries = []
         self._correction_active_index = 0
         self._correction_target = None
@@ -505,6 +494,7 @@ class VoiceControlAssistant:
         # Franja de estado: modo actual, último comando entendido y, según el modo, cómo actuar y salir.
         self._panel_last = None
         self.status_panel = None
+        self.help_sheet = HelpSheet(lambda: self._tk_root, lambda action, *args: self._tk_queue.put((action, args, {})))
         if panel_enabled():
             self.status_panel = StatusPanel(lambda: self._tk_root, self._panel_state)
             self._tk_queue.put((self.status_panel.start, (), {}))
@@ -751,8 +741,8 @@ class VoiceControlAssistant:
             "activate": lambda m, t, n: (self.activate() or True),
             "deactivate": lambda m, t, n: (self.deactivate() or True),
             "pause": lambda m, t, n: (self.pause_temporarily(30) or True),
-            "help": lambda m, t, n: (self.show_help() or True),
-            "hide_help": lambda m, t, n: (self.hide_help() or True),
+            "help": lambda m, t, n: self.show_help(),
+            "hide_help": lambda m, t, n: self.hide_help(),
             "grid_show": self._handle_grid_show,
             "grid_hide": lambda m, t, n: (self.grid.hide() or self.notify("Rejilla oculta") or True),
             "grid_fine": self._handle_grid_fine,
@@ -946,8 +936,8 @@ class VoiceControlAssistant:
         }
 
         # Spelling mode toggle handlers
-        self._command_handlers["modo_deletrear"] = lambda m, t, n: (setattr(self, 'spell_mode', True) or self._update_tray_icon() or self.notify('Modo deletrear activado') or True)
-        self._command_handlers["salir_modo_deletrear"] = lambda m, t, n: (setattr(self, 'spell_mode', False) or self._update_tray_icon() or self.notify('Modo deletrear desactivado') or True)
+        self._command_handlers["modo_deletrear"] = lambda m, t, n: self._enter_spelling()
+        self._command_handlers["salir_modo_deletrear"] = lambda m, t, n: self._leave_spelling()
 
         # Map simple spelling words to characters
         spell_map = {
@@ -1211,9 +1201,46 @@ class VoiceControlAssistant:
         command = next(self._whole_commands(text, keys), None) or next(iter(self._command_sequence(text, keys)), None)
         return command[0] if command else None
 
+    # lo que se puede decir deletreando
+    _SPELL_KEYS = frozenset([
+        'alicante','bilbao','cadiz','dinamarca','espana','francia','gerona','huelva','italia','jaen',
+        'kilo','llamar','madrid','navarra','oviedo','portugal','queso','roma','sevilla','toledo','unico','valencia','uvedoble',
+        'equis','yugoslavia','zaragoza','nono','espacio',
+        'comillas','comillassimples','mas','menos','asterisco','dolar','abrirparentesis','cerrarparentesis','abrirllave','cerrarllave',
+        'abrircorchete','cerrarcorchete','subrayado','subrrayado','barrainvertida','barra','arroba','porcentaje','sostenido','euro','mayorque','menorque','iguala','ampersan',
+        'abrirexclamacion','cerrarexclamacion','abririnterrogacion','cerrarinterrogacion','barravertical','cerilla','primero','primera','angulo',
+        'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis',
+        'una_mayuscula', 'backspace', 'delete', 'borrarpalabra', 'borraranteriorpalabra', 'borrarsiguientepalabra',
+        'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones', 'cancelar', 'help', 'hide_help',
+    ])
+
+    def _enter_spelling(self):
+        """Desde el dictado, al terminar se vuelve a dictar."""
+        if self.dictation_mode:
+            self._spelling_from_dictation = True
+            self.dictation_mode = False
+            if (self._text_before_cursor(self._place()) or "")[-1:].isalnum():
+                self._paste_text(" ")     # lo deletreado no se pega a la última palabra dictada
+        self.spell_mode = True
+        self._update_tray_icon()
+        self.notify('Modo deletrear activado')
+        return True
+
+    def _leave_spelling(self):
+        if not self.spell_mode:
+            return False
+        self.spell_mode = False
+        if self._spelling_from_dictation:
+            self._spelling_from_dictation, self.dictation_mode = False, True
+            place = self._place()
+            self._dictated = (place, ((self._text_before_cursor(place) or "") + "a")[-self.BEFORE_CURSOR:])   # acaba en letra
+        self._update_tray_icon()
+        self.notify('Modo deletrear desactivado')
+        return True
+
     def _spell_keys(self):
         """Las reglas que valen en el modo deletrear, con las claves tal como están en el archivo."""
-        allowed = set(self._spell_allowed) | {'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones', 'cancelar'}
+        allowed = self._SPELL_KEYS
         plain = str.maketrans({' ': None, 'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ñ': 'n'})
         return {key for key in self.commands if key in allowed or key.translate(plain) in allowed}
 
@@ -1646,7 +1673,28 @@ class VoiceControlAssistant:
             self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
                                                        else "no se puede reconocer la voz"))
 
+    _spelling_from_dictation = False
+    _dictated = None         # ((ventana, título), final de lo escrito), para donde no se puede leer el texto
+    help_sheet = None        # la tarjeta «¿Qué puedo decir?»; la crea __init__
+    _HELP_CANCEL = re.compile(r"\s*(?:cancelar|cerrar|fechar)\W*", re.I)
+
     def _handle_command(self, text: str):
+        """Hace lo que se dijo. Con la ayuda abierta, "cancelar" cierra solo la ayuda; se va también con la orden
+        siguiente, pero no con lo que no se entendió: quien la abrió todavía la está leyendo."""
+        shown = self.help_sheet.shown if self.help_sheet is not None else 0
+        if not shown:
+            return self._obey(text)
+        started = time.time()
+        if self._HELP_CANCEL.fullmatch(self._strip_command_prefix(text) or ""):
+            self._panel_last = (started, text, 'done')
+            self.help_sheet.hide()
+            return None
+        self._obey(text)
+        refused = self._panel_last and self._panel_last[0] >= started and self._panel_last[2] in ('refused', 'failed')
+        if self.help_sheet.shown == shown and not refused:
+            self.help_sheet.hide()
+
+    def _obey(self, text: str):
         # Remove leading 'comando' if present so matching ignores it
         stripped = self._strip_command_prefix(text)
         normalized = (stripped or "").lower()
@@ -1712,7 +1760,7 @@ class VoiceControlAssistant:
         self._handle_generic_mouse_commands(normalized)
 
     # se dicen dictando; cualquier otra cosa se escribe
-    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear', 'salir_modo_deletrear',
+    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
                         'hide_help', 'help')
 
     def _leaves_dictation(self, phrase):
@@ -1729,8 +1777,8 @@ class VoiceControlAssistant:
         """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
         print(f"Comando reconocido: key='{key}' text='{heard}'")
         self._panel_last = (time.time(), heard, None)
-        if key not in ('dictation_on', 'dictation_off'):
-            self._dictated = None   # el cursor pudo irse a otro sitio
+        if key == 'enter' and self._dictated:
+            self._dictated = (self._dictated[0], self._dictated[1] + "\n")
         try:
             handled = self._dispatch_command_handler(key, self._command_handlers[key], match, phrase, phrase.lower())
         except Exception as exc:
@@ -1753,12 +1801,19 @@ class VoiceControlAssistant:
 
     BEFORE_CURSOR = 300     # caracteres que se miran: el final de la frase anterior y las comillas abiertas
 
-    def _text_before_cursor(self, window):
+    @staticmethod
+    def _place():
+        """La ventana activa, con su título: en un navegador es lo que distingue un documento de otro."""
+        window = ctypes.windll.user32.GetForegroundWindow()
+        return window, window_title(window)
+
+    def _read_before_cursor(self):
+        return None if in_google_docs() else _in_time(lambda: Document().before(self.BEFORE_CURSOR), 0.4)
+
+    def _text_before_cursor(self, place):
         """Lo que hay escrito antes del cursor; donde no se puede leer, lo último que se dictó allí; si no, None."""
-        text = None
-        if not in_google_docs():
-            text = _in_time(lambda: Document().before(self.BEFORE_CURSOR), 0.4)
-        if not text and self._dictated and self._dictated[0] == window:   # hay editores que siempre dicen estar vacíos
+        text = self._read_before_cursor()
+        if (text is None or place in self._blind) and self._dictated and self._dictated[0] == place:
             text = self._dictated[1]
         return text
 
@@ -1766,8 +1821,8 @@ class VoiceControlAssistant:
         """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba)."""
         if not (phrase or '').strip():
             return
-        window = ctypes.windll.user32.GetForegroundWindow()
-        before = self._text_before_cursor(window)
+        place = self._place()
+        before = self._text_before_cursor(place)
         literal = getattr(self, 'literal_word', 'literal') or 'literal'
         pieces = dictation.compose(phrase, self.dictation_replacements or [], before, literal)
         self._end_selection()
@@ -1778,9 +1833,11 @@ class VoiceControlAssistant:
                 self.notify('No se pudo escribir lo dictado')
                 return
         written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
-        self._dictated = (window, ((before or "") + written)[-self.BEFORE_CURSOR:])
-        self.last_phrases.append({'text': written, 'hwnd': window, 'before': before})
+        self._dictated = (place, ((before or "") + written)[-self.BEFORE_CURSOR:])
+        self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before})
         self.notify("Dictado escrito", toast=False)
+        if before == "" and written.strip() and place not in self._blind and self._read_before_cursor() == "":
+            self._blind.add(place)   # se acaba de escribir ahí y sigue diciendo que está vacío
 
     def _paste_text(self, text: str, settle: float = 0.03) -> bool:
         """Copy `text` to the clipboard and paste it (restoring clipboard)."""
@@ -1853,6 +1910,10 @@ class VoiceControlAssistant:
     def _handle_letter(self, ch: str) -> bool:
         """Handle sending a letter/character, applying pending accent if present."""
         try:
+            if self._single_shift and ch.strip():    # con Shift pulsado, pegar una vocal con acento sería otro atajo
+                pyautogui.keyUp('shift')
+                self._single_shift = self._shift_locked = False
+                ch = ch.upper()
             pa = getattr(self, 'pending_accent', None)
             if pa and ch and ch.strip():
                 # only apply accents to vowels (and ü/u cases)
@@ -1940,7 +2001,7 @@ class VoiceControlAssistant:
             self.last_phrases.pop()
             pyautogui.press('backspace', presses=len(phrase_text), interval=0.01)
             before = last.get('before') if isinstance(last, dict) else None
-            self._dictated = None if before is None else (hwnd, before)
+            self._dictated = None if before is None else (self._place(), before)
             self.notify('Última frase borrada')
             return True
         except Exception as exc:
@@ -2341,7 +2402,7 @@ class VoiceControlAssistant:
                 start = old_text.index(inside) if inside else 0
                 new_phrase = old_text[:start] + new_phrase + old_text[start + len(inside):]
                 self._paste_text(new_phrase)
-                self._dictated = None
+                self._dictated = (self._place(), new_phrase)
                 # store corrected phrase as last_phrases entry
                 try:
                     self.last_phrases.append({'text': new_phrase, 'hwnd': hwnd, 'before': last.get('before') if isinstance(last, dict) else None})
@@ -3170,7 +3231,7 @@ class VoiceControlAssistant:
             pyautogui.press('esc')
         self._release_inputs()
         self._pending_repeat = self.pending_accent = None
-        self.spell_mode = False
+        self.spell_mode = self._spelling_from_dictation = False
         self._update_tray_icon()
         self.notify("Cancelado", toast=False)
         return True
@@ -3837,254 +3898,16 @@ class VoiceControlAssistant:
         self.notify("Comando no reconocido")
 
     def show_help(self):
-        # Open a PDF file specified in patterns.txt. Supported keys:
-        # help_pdf, help-pdf, helpfile, help_file, help_path
-        try:
-            config_path = os.path.join(os.path.dirname(__file__), 'patterns.txt')
-            vals = self._read_config_values(config_path)
-            keys = ['help_pdf', 'help-pdf', 'helpfile', 'help_file', 'help_path', 'help-path', 'helpfile_path']
-            for k in keys:
-                p = vals.get(k)
-                if not p:
-                    continue
-                path = p.strip().strip('"').strip("'")
-                if not os.path.isabs(path):
-                    path = os.path.join(os.path.dirname(__file__), path)
-                try:
-                    if os.path.exists(path):
-                        try:
-                            if os.name == 'nt':
-                                os.startfile(path)
-                            else:
-                                webbrowser.open('file://' + path)
-                            self.notify(f'Abrir ayuda: {path}')
-                            return True
-                        except Exception as e:
-                            print('Error abriendo archivo de ayuda:', e)
-                            return False
-                except Exception:
-                    continue
-            # sin ruta en patterns.txt: la guía de comandos que viene con el programa
-            guide = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DOCS', 'COMANDOS_x2.pdf')
-            if os.name == 'nt' and os.path.exists(guide):
-                os.startfile(guide)
-                self.notify('Ayuda abierta')
-                return True
-            # no valid path found
-            self.notify('No se encontró ruta de ayuda en patterns.txt')
-            return False
-        except Exception as e:
-            print('Error en show_help():', e)
-            return False
-
-    def hide_help(self):
-        # Hiding the external PDF viewer is not supported; provide no-op.
-        try:
-            self.notify('Ocultar ayuda: no aplicable para ayuda en PDF')
-        except Exception:
-            pass
+        """"¿Qué puedo decir?": lo que vale en el modo en que se está (help_sheet.py)."""
+        if self.help_sheet is None or not self.help_sheet.show(self._panel_state().mode, self.language):
+            self.notify('No se pudo mostrar la ayuda')
+            return 'failed'
         return True
 
-    def _create_help_window(self):
-        try:
-            print('Creating help window (enter)')
-        except Exception:
-            pass
-        if getattr(self, '_help_window', None) is not None:
-            hw = self._help_window
-            try:
-                # If the stored window no longer exists, clear reference and recreate
-                exists = True
-                try:
-                    exists = bool(hw.winfo_exists())
-                except Exception:
-                    exists = False
-                if not exists:
-                    try:
-                        print('Previous help window reference invalid; recreating')
-                    except Exception:
-                        pass
-                    self._help_window = None
-                else:
-                    try:
-                        print('Help window exists: ensuring visible (deiconify/state/lift)')
-                    except Exception:
-                        pass
-                    try:
-                        hw.deiconify()
-                    except Exception:
-                        pass
-                    try:
-                        hw.state('normal')
-                    except Exception:
-                        pass
-                    try:
-                        hw.lift()
-                        hw.focus_force()
-                    except Exception:
-                        pass
-                    # Try aggressive Win32 topmost toggle to force foreground on Windows
-                    try:
-                        # Avoid using raw Win32 calls here — they can conflict with
-                        # other message pumps (pystray) and cause WNDPROC errors.
-                        # Rely on Tk methods (deiconify/lift/focus_force) instead.
-                        pass
-                    except Exception:
-                        pass
-                    return
-            except Exception:
-                # fallback: clear and recreate
-                try:
-                    self._help_window = None
-                except Exception:
-                    pass
-        root_parent = getattr(self, '_tk_root', None)
-        if root_parent is None:
-            root_parent = tk.Tk()
-            root_parent.withdraw()
-        win = tk.Toplevel(root_parent)
-        win.title('Ayuda — Xulia2')
-        win.geometry('680x560')
-        try:
-            win.attributes('-topmost', True)
-        except Exception:
-            pass
-        win.resizable(True, True)
-
-        # Layout
-        frame = tk.Frame(win, padx=12, pady=12)
-        frame.pack(fill='both', expand=True)
-
-        title = tk.Label(frame, text='Ayuda — Comandos y Modos', font=('Segoe UI', 14, 'bold'))
-        title.pack(anchor='w')
-
-        # Build help content from available commands and modes
-        cmds = []
-        try:
-            for key in list(self.commands.keys()):
-                # show readable key -> pattern name
-                cmds.append(f"- {key}")
-        except Exception:
-            cmds = ['- activar', '- desactivar', '- mostrar ayuda', '- ocultar ayuda']
-
-        text = tk.Text(frame, wrap='word', font=('Segoe UI', 11), padx=6, pady=6, height=18)
-        text.insert('1.0', 'Comandos disponibles:\n\n')
-        text.insert('end', '\n'.join(cmds))
-        text.config(state='disabled', bg='white')
-        text.pack(fill='both', expand=True, pady=(8, 8))
-
-        btn_frame = tk.Frame(frame)
-        btn_frame.pack(fill='x')
-        close_btn = tk.Button(btn_frame, text='Cerrar ayuda', command=self._destroy_help_window, font=('Segoe UI', 11))
-        close_btn.pack(side='right')
-
-        # store reference
-        self._help_window = win
-        try:
-            hwnd_test = win.winfo_id()
-            print(f'Help window created, hwnd={hwnd_test}')
-        except Exception:
-            pass
-
-        try:
-            win.transient(root_parent)
-            win.grab_set()
-            win.deiconify()
-            win.lift()
-            win.focus_force()
-            # On some Windows setups a single -topmost may not keep the window
-            # visibly above other windows. Toggle topmost briefly and re-focus
-            # to encourage the OS to bring it to the foreground.
-            try:
-                win.attributes('-topmost', True)
-                win.update()
-                win.after(50, lambda: win.attributes('-topmost', False))
-            except Exception:
-                pass
-            # Extra safety: re-lift and re-focus shortly after showing.
-            try:
-                win.after(100, lambda: (win.lift(), win.focus_force()))
-            except Exception:
-                pass
-            # On Windows, attempt to use Win32 APIs to bring the window to foreground.
-            try:
-                win.update()
-                if os.name == 'nt':
-                    try:
-                        hwnd = int(win.winfo_id())
-                        # SW_RESTORE = 9
-                        ctypes.windll.user32.ShowWindow(hwnd, 9)
-                        ctypes.windll.user32.SetForegroundWindow(hwnd)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-        except Exception:
-            pass
-        try:
-            print('Help window show sequence attempted')
-        except Exception:
-            pass
-
-        # Small sanity check: if the window was not mapped/shown, fallback to HTML help
-        try:
-            visible = False
-            try:
-                visible = bool(win.winfo_ismapped()) or bool(win.winfo_viewable())
-            except Exception:
-                visible = False
-            if not visible:
-                try:
-                    print('Help window not visible; falling back to HTML viewer')
-                except Exception:
-                    pass
-                try:
-                    # destroy tk window if created
-                    try:
-                        win.destroy()
-                    except Exception:
-                        pass
-                    self._help_window = None
-                    # Build HTML content
-                    html = ['<html><head><meta charset="utf-8"><title>Ayuda — Xulia2</title></head><body style="font-family:Segoe UI, Arial; padding:20px">']
-                    html.append('<h1>Ayuda — Comandos y Modos</h1>')
-                    html.append('<ul>')
-                    for k in list(self.commands.keys()):
-                        html.append(f'<li>{k}</li>')
-                    html.append('</ul>')
-                    html.append('</body></html>')
-                    fd, path = tempfile.mkstemp(suffix='.html', prefix='xulia2_help_')
-                    try:
-                        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                            fh.write('\n'.join(html))
-                        webbrowser.open('file://' + path)
-                        try:
-                            print(f'Opened fallback help HTML: {path}')
-                        except Exception:
-                            pass
-                    except Exception as e:
-                        try:
-                            print('Error creating fallback HTML help:', e)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-    def _destroy_help_window(self):
-        try:
-            if getattr(self, '_help_window', None):
-                try:
-                    self._help_window.grab_release()
-                except Exception:
-                    pass
-                try:
-                    self._help_window.destroy()
-                except Exception:
-                    pass
-        finally:
-            self._help_window = None
+    def hide_help(self):
+        if self.help_sheet is not None:
+            self.help_sheet.hide()
+        return True
 
 
 def main():
