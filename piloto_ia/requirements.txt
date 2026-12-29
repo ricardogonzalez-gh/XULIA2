@@ -1,0 +1,11 @@
+# Dependencias del piloto, en un entorno propio para no tocar el de XULIA2:
+#   py -3.12 -m venv piloto_ia\.venv
+#   piloto_ia\.venv\Scripts\python.exe -m pip install -r piloto_ia\requirements.txt
+SpeechRecognition==3.17.0
+PyAudio==0.2.14
+vosk==0.3.45
+faster-whisper==1.2.1
+onnx-asr[cpu,hub]==0.13.0
+# Whisper en la placa
+nvidia-cublas-cu12; platform_system == "Windows"
+nvidia-cudnn-cu12; platform_system == "Windows"
