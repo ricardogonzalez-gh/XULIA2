@@ -201,11 +201,11 @@ class HelpSheet:
                 for phrase, note in phrases:
                     end = text(x, y, phrase, (_PHRASE, True), panel.BLANCO)
                     if note:
-                        end = text(end + px(6), y + px(2), note, (_NOTE, False), panel.LAVANDA)
+                        end = text(end + px(6), y + px(2), note, (_NOTE, False), panel.BORDE)
                     right, y = max(right, end), y + px(_LINE)
                 y += px(_GROUP_GAP)
             x, lowest = right + px(_COLUMN_GAP), max(lowest, y)
-        wide = max(wide, x - px(_COLUMN_GAP), text(start, lowest, footer, (_NOTE, False), panel.LAVANDA))
+        wide = max(wide, x - px(_COLUMN_GAP), text(start, lowest, footer, (_NOTE, False), panel.BORDE))
         width, height = wide + px(_PAD), lowest + px(_LINE + _PAD - 8)
-        canvas.tag_lower(panel._round_rect(canvas, 1, 1, width - 2, height - 2, px(16), fill=panel.FONDO, outline=panel.LAVANDA, width=2))
+        canvas.tag_lower(panel._round_rect(canvas, 1, 1, width - 2, height - 2, px(16), fill=panel.FONDO, outline=panel.BORDE, width=2))
         return width, height

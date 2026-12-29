@@ -1088,7 +1088,9 @@ class VoiceControlAssistant:
             chips.append((accent_glyph(self.pending_accent), True, PANEL_AMARILLO))
         last = self._panel_last   # (instante, texto oído, 'done' | 'refused') o None
         heard_time, heard, verdict = last if last else (0.0, '', None)
-        return PanelState(mode, self.language, heard, heard_time, verdict, chips)
+        listener = getattr(self, '_listener', None)
+        return PanelState(mode, self.language, heard, heard_time, verdict, chips,
+                          listener.now() if listener else (None, 0.0))
 
     def _update_tray_icon(self):
         if self.icon is not None:
