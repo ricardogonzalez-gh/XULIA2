@@ -1,6 +1,6 @@
 {
-  "gemma-4-12b": {"hf": "ggml-org/gemma-4-12B-it-GGUF:Q4_0", "gb": 7.2},
-  "qwen3.5-9b": {"hf": "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", "gb": 5.7},
-  "gpt-oss-20b": {"hf": "ggml-org/gpt-oss-20b-GGUF:MXFP4", "gb": 12.1, "extra": ["--reasoning", "auto", "--reasoning-effort", "low"]},
-  "gemma-4-26b": {"hf": "unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL", "gb": 14.3}
+  "gemma-4-12b": {"hf": "ggml-org/gemma-4-12B-it-GGUF:Q4_0", "archivo": "gemma-4-12B-it-Q4_0.gguf", "gb": 7.2},
+  "qwen3.5-9b": {"hf": "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", "archivo": "Qwen3.5-9B-Q4_K_M.gguf", "gb": 5.7},
+  "gpt-oss-20b": {"hf": "ggml-org/gpt-oss-20b-GGUF:MXFP4", "archivo": "gpt-oss-20b-MXFP4.gguf", "gb": 12.1, "extra": ["--reasoning", "auto", "--reasoning-effort", "low"]},
+  "gemma-4-26b": {"hf": "unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL", "archivo": "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf", "gb": 14.3}
 }

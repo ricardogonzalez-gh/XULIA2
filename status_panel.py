@@ -224,14 +224,15 @@ def _round_rect(canvas, x0, y0, x1, y1, r, **kw):
 class PanelState:
     """Lo que el panel muestra; lo arma XULIA2 (`_panel_state`)."""
 
-    def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None):
+    def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None, notice=()):
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
+        self.notice = tuple(notice)   # líneas que ocupan la barra de dica mientras duren (la IA pregunta o sugiere)
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
 
     def key(self, now):
         fresh = bool(self.heard) and (now - self.heard_time) < LAST_SECONDS
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
-                self.verdict if fresh else None, tuple(self.chips))
+                self.verdict if fresh else None, tuple(self.chips), self.notice)
 
 
 class _Card:
@@ -353,7 +354,7 @@ class StatusPanel:
         self._draw_panel(t, state, name, rest, heard, verdict, signal)
         self._panel.canvas.scale('all', 0, 0, self._scale, self._scale)
         self._panel.place(x, y, self._px(ANCHO), self._px(ALTO))
-        lines = [s for s in (how, leave) if s] if show_hint else []
+        lines = list(state.notice) or ([s for s in (how, leave) if s] if show_hint else [])
         if lines:
             self._draw_hint(lines, x, y, right - left)
         else:

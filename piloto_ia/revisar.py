@@ -12,6 +12,9 @@ from comun import RAIZ, carpeta_privada, leer_json, utf8_en_consola
 from servidor import ruta_llama
 
 
+SIN_VENTANA = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
 def placa():
     """(bien, texto) según nvidia-smi."""
     exe = shutil.which('nvidia-smi')
@@ -19,7 +22,7 @@ def placa():
         return False, "no aparece nvidia-smi: instala el controlador de NVIDIA"
     try:
         r = subprocess.run([exe, '--query-gpu=name,driver_version,memory.total,memory.used', '--format=csv,noheader,nounits'],
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, creationflags=SIN_VENTANA)
         nombre, controlador, total, usada = [x.strip() for x in r.stdout.strip().splitlines()[0].split(',')]
         libre = (int(total) - int(usada)) / 1024
     except (OSError, subprocess.TimeoutExpired, IndexError, ValueError) as exc:
@@ -30,9 +33,10 @@ def placa():
 def llama():
     exe = ruta_llama()
     if not exe:
-        return False, "falta llama-server (paso 2 de LEEME.md)"
+        return False, "falta llama-server : abre preparar_estacao.bat"
     try:
-        r = subprocess.run([exe, '--list-devices'], capture_output=True, text=True, timeout=60, encoding='utf-8', errors='replace')
+        r = subprocess.run([exe, '--list-devices'], capture_output=True, text=True, timeout=60, encoding='utf-8', errors='replace',
+                           creationflags=SIN_VENTANA)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"{exe} no arranca ({exc})"
     texto = r.stdout + r.stderr

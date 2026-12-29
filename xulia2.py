@@ -45,6 +45,7 @@ import tempfile
 from numbered_buttons import NumberedButtons, spoken_number
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
+import ia
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -469,6 +470,12 @@ class VoiceControlAssistant:
             'punto','coma','puntoycoma','dospuntos','puntoyaparte','acento','acentotilde','grave','circunflejo','dieresis'
         ])
         self.command_queue = Queue()
+        # Habla natural (ver ia.py): apagada salvo que el usuario la encienda
+        self._ia_epoch = 0                # cambia con cada comando: una decisión pensada antes ya no vale
+        self._ia_confirm = None           # (comando, valor, ventana, hasta) a la espera de un «sí»
+        self._ia_notice = None            # ((línea, línea), hasta) para la barra de dica
+        self.ia = ia.IA(lambda: self.language, lambda: self.recognition_engine,
+                        lambda decision: self.command_queue.put((decision, decision.momento)), self._ia_say)
         self.icon = None
         self.running = True
         # Correction dialog GUI thread state
@@ -767,6 +774,9 @@ class VoiceControlAssistant:
             "tab": lambda m, t, n: (pyautogui.press('tab') or self.notify('Tecla Tab enviada') or True),
             "escape": lambda m, t, n: (pyautogui.press('esc') or self.notify('Tecla Escape enviada') or True),
             # Shift+F10: el menú del botón derecho de lo que está seleccionado, sin llevar el puntero. Sin aviso de Windows: podría cerrarlo
+            "ia_sugerir": lambda m, t, n: (self._ia_say(self.ia.cambiar_modo('sugerir')) or True),
+            "ia_ejecutar": lambda m, t, n: (self._ia_say(self.ia.cambiar_modo('ejecutar')) or True),
+            "ia_no": lambda m, t, n: (self._ia_say(self.ia.cambiar_modo('no')) or True),
             "menu_contexto": lambda m, t, n: (pyautogui.hotkey('shift', 'f10') or self.notify('Menú contextual', toast=False) or True),
             "backspace": lambda m, t, n: (pyautogui.press('backspace') or self.notify('Tecla Borrar enviada') or True),
             "delete": lambda m, t, n: (pyautogui.press('delete') or self.notify('Tecla Suprimir enviada') or True),
@@ -1063,7 +1073,8 @@ class VoiceControlAssistant:
             chips.append((accent_glyph(self.pending_accent), True, PANEL_AMARILLO))
         last = self._panel_last   # (instante, texto oído, 'done' | 'refused') o None
         heard_time, heard, verdict = last if last else (0.0, '', None)
-        return PanelState(mode, self.language, heard, heard_time, verdict, chips)
+        lines, until = getattr(self, '_ia_notice', None) or ((), 0)
+        return PanelState(mode, self.language, heard, heard_time, verdict, chips, lines if time.time() < until else ())
 
     def _update_tray_icon(self):
         if self.icon is not None:
@@ -1175,6 +1186,7 @@ class VoiceControlAssistant:
 
         if key in self._CLOSES_GRID and self.grid.visible:
             self.grid.hide()   # otro modo: los números que se digan ya no son casillas
+        self._ia_epoch = getattr(self, '_ia_epoch', 0) + 1
         handled = False
         for _ in range(repeat_count):
             handled = handler(match, text, normalized)
@@ -1244,6 +1256,7 @@ class VoiceControlAssistant:
         recognizer_thread.start()
         processor_thread.start()
         mouse_thread.start()
+        self.ia.arrancar()
 
         try:
             while self.running:
@@ -1300,6 +1313,7 @@ class VoiceControlAssistant:
         self.active = False
         self._release_inputs()
         self.speaker.stop()
+        self.ia.cerrar()
         self.grid.hide()
         self.button_mode = False
         self.numbered_buttons.hide()
@@ -1376,7 +1390,10 @@ class VoiceControlAssistant:
             except Exception:
                 continue
             try:
-                self._handle_command(text)
+                if isinstance(text, ia.Decision):
+                    self._handle_ia_decision(text)
+                else:
+                    self._handle_command(text)
             except Exception as exc:
                 # si este hilo muere, el programa sigue oyendo pero no vuelve a obedecer
                 print(f"Error al ejecutar el comando: {exc}")
@@ -1575,6 +1592,9 @@ class VoiceControlAssistant:
             except Exception:
                 pass
             return
+        # La IA preguntó y espera un «sí»; cualquier otra frase cancela la pregunta y sigue su camino
+        if getattr(self, '_ia_confirm', None) and self._handle_ia_answer(stripped):
+            return
         # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
         if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
             self._panel_last = (time.time(), stripped, 'done')
@@ -1651,9 +1671,12 @@ class VoiceControlAssistant:
                 self.notify('Comando no reconocido en modo deletrear')
                 return
             else:
+                # con la IA al mando solo vale el comando dicho entero: «mi calculadora se rompió» no abre la calculadora
+                whole = self._ia_mode() == 'ejecutar'
+                spoken = re.sub(r'[.,;:!?¡¿]+', ' ', stripped or '').strip()
                 for key, pattern in self.commands.items():
                     try:
-                        match = pattern.search(stripped)
+                        match = pattern.fullmatch(spoken) if whole else pattern.search(stripped)
                     except Exception:
                         # fallback to searching normalized text
                         match = pattern.search(normalized)
@@ -1698,7 +1721,100 @@ class VoiceControlAssistant:
             return
 
         # finally, generic mouse fallback
-        self._handle_generic_mouse_commands(normalized)
+        if self._ia_mode() != 'ejecutar' and self._handle_generic_mouse_commands(normalized):
+            return
+        if self._ia_mode() != 'no' and getattr(self, '_correction_window', None) is None:
+            self._panel_last = (time.time(), stripped, None)
+            self.ia.preguntar(stripped, self._ia_epoch, self._foreground_window())
+            return
+        self._command_not_recognized(normalized)
+
+    def _command_not_recognized(self, heard):
+        self._panel_last = (time.time(), heard, 'refused')
+        self.notify("Comando no reconocido")
+
+    # --- Habla natural (ver ia.py) ---
+    def _ia_mode(self):
+        assistant = getattr(self, 'ia', None)
+        return assistant.modo if assistant else 'no'
+
+    def _ia_say(self, key):
+        self.notify(self.ia.texto(key))
+
+    @staticmethod
+    def _foreground_window():
+        try:
+            return ctypes.windll.user32.GetForegroundWindow()
+        except Exception:
+            return None
+
+    def _handle_ia_decision(self, decision):
+        """Lo que contestó el modelo. Corre en el hilo de comandos, como cualquier otro comando."""
+        mode = self._ia_mode()
+        if decision.error:
+            self._panel_last = (time.time(), decision.texto, 'failed')
+            self._ia_say('sin_respuesta')
+            return
+        # desde que se dijo la frase cambió algo: la decisión ya no corresponde a lo que la persona ve
+        stale = (mode == 'no' or not self.active or self.dictation_mode or self.spell_mode or decision.epoca != self._ia_epoch
+                 or time.time() - decision.momento > ia.CADUCA or self._correction_window is not None)
+        if stale:
+            print("IA: decisión descartada")
+            return
+        key, value = decision.comando, decision.valor if self.ia.comandos.get(decision.comando, {}).get('valor') else ''
+        if key == ia.NINGUNO or not self._ia_match(key, value):
+            self._command_not_recognized(decision.texto)
+            return
+        if mode == 'sugerir':
+            self._ia_notice = ((self.ia.texto('sugerencia', accion=self.ia.accion(key, value)),
+                                self.ia.texto('nada_hecho', frase=self.ia.frase(key, value))), time.time() + 8)
+            self.notify(self._ia_notice[0][0], toast=self.status_panel is None)
+        elif self.ia.de_riesgo(key, value):
+            until = time.time() + ia.ESPERA_CONFIRMAR
+            self._ia_confirm = (key, value, decision.ventana, until)
+            self._ia_notice = ((self.ia.texto('entendi', accion=self.ia.accion(key, value)), self.ia.texto('confirmar')), until)
+            self.notify('. '.join(self._ia_notice[0]), toast=self.status_panel is None)
+            self._say('ia_confirm')
+        else:
+            self._ia_run(key, value, decision.texto)
+
+    def _handle_ia_answer(self, spoken):
+        """True si la frase respondió a la pregunta de la IA."""
+        key, value, window, until = self._ia_confirm
+        self._ia_confirm = self._ia_notice = None
+        answer = ia.respuesta(spoken)
+        if answer is None or time.time() > until:
+            return False
+        if not answer:
+            self._ia_say('cancelado')
+        elif self._foreground_window() != window:
+            self._ia_say('cambio')
+        else:
+            self._ia_run(key, value, spoken)
+            return True
+        self._panel_last = (time.time(), spoken, 'done')
+        return True
+
+    def _ia_match(self, key, value):
+        """La regla de ese comando aplicada a su propia frase, o None (por ejemplo, un número que no existe)."""
+        pattern = self.commands.get(key)
+        return pattern.search(self.ia.frase(key, value)) if pattern and key in self._command_handlers else None
+
+    def _ia_run(self, key, value, heard):
+        """Ejecuta el comando elegido por el modelo igual que si se hubiera dicho su frase."""
+        phrase, epoch = self.ia.frase(key, value), self._ia_epoch
+        print(f"IA: '{heard}' -> {key} {value}")
+        try:
+            done = self._dispatch_command_handler(key, self._command_handlers[key], self._ia_match(key, value), phrase, phrase.lower())
+        except Exception as exc:
+            print(f"Error handling command '{key}': {exc}")
+            traceback.print_exc()
+            done = False
+        self._ia_epoch = epoch   # dos peticiones seguidas: la segunda sigue valiendo
+        self._panel_last = (time.time(), heard, 'done' if done else 'failed')
+        if self._single_shift and key != 'una_mayuscula':
+            pyautogui.keyUp('shift')
+            self._single_shift = self._shift_locked = False
 
     def _dictate_text(self, phrase):
         try:
@@ -3798,24 +3914,23 @@ class VoiceControlAssistant:
                 x, y = int(coords[0]), int(coords[1])
                 pyautogui.moveTo(x, y, duration=0.2)
                 self.notify(f"Ratón movido a {x},{y}")
-                return
+                return True
         if "clic izquierdo" in normalized or "clicar izquierdo" in normalized:
             self.mouse_direction = None
             pyautogui.click(button="left")
             self.notify("Clic izquierdo realizado")
-            return
+            return True
         if "clic derecho" in normalized or "clicar derecho" in normalized:
             self.mouse_direction = None
             pyautogui.click(button="right")
             self.notify("Clic derecho realizado")
-            return
+            return True
         if "duplicar" in normalized or "doble clic" in normalized:
             self.mouse_direction = None
             pyautogui.doubleClick()
             self.notify("Doble clic realizado")
-            return
-        self._panel_last = (time.time(), normalized, 'refused')
-        self.notify("Comando no reconocido")
+            return True
+        return False
 
     def show_help(self):
         # Open a PDF file specified in patterns.txt. Supported keys:

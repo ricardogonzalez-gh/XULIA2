@@ -1,35 +1,37 @@
 # Piloto de IA local: programa de prueba
 
-Graba frases dichas a la manera de cada persona y compara los reconocedores de voz y los modelos con esas mismas frases, en portugués y en español. No ejecuta ninguna orden en el ordenador y no cambia XULIA 2. [Versão em português](LEIAME.md).
+Graba frases dichas a la manera de cada persona y compara los reconocedores de voz y los modelos con esas mismas frases, en portugués y en español. Trae también la preparación de la estación y la conexión de la IA con XULIA 2, que viene apagada. [Versão em português](LEIAME.md).
 
 **Privacidad.** Las grabaciones, las transcripciones y los resultados se quedan en `%LOCALAPPDATA%\Xulia2\piloto`, fuera del repositorio, que es público. El programa se niega a grabar dentro de él. Solo el reconocedor de Google envía audio fuera, y únicamente con la opción `--permito-google`.
 
-## Instalar en la estación (una vez)
+## Preparar la estación (un único inicio)
 
-Abre el terminal en la carpeta de XULIA 2.
+Abre `preparar_estacao.bat`. No pregunta nada y no necesita clics:
 
-1. Python y dependencias:
+1. instala Python, si falta, y los programas de la IA y de XULIA 2;
+2. descarga el motor de la IA y el modelo Gemma 12B (unos 10 GB en total);
+3. espera el controlador de la placa de vídeo. **Se puede abrir antes de instalar el controlador:** cuando esté, la preparación sigue sola. Si Windows se reinicia, se abre de nuevo una vez;
+4. prueba 90 frases en cada lengua y muestra el resultado en lenguaje sencillo.
 
-   ```
-   py -3.12 -m venv piloto_ia\.venv
-   piloto_ia\.venv\Scripts\python.exe -m pip install -r piloto_ia\requirements.txt
-   ```
+Si solo tienes ese archivo suelto, descarga todo en `%LOCALAPPDATA%\Xulia2\programa`. No instala controladores ni BIOS: solo avisa si Windows señala algún dispositivo con problemas.
 
-2. llama-server, el programa que ejecuta los modelos. En https://github.com/ggml-org/llama.cpp/releases, descarga los dos archivos de la misma versión CUDA 13 para `x64`: el que lleva `bin-win-cuda` en el nombre y el que empieza por `cudart`. Descomprime los dos en `%LOCALAPPDATA%\Xulia2\piloto\llama`, con todos los archivos en la misma carpeta.
+Windows puede mostrar un aviso de seguridad al abrir el archivo o al instalar Python.
 
-3. Comprobación. Cada línea debe decir `BIEN`:
+Después, `abrir_xulia.bat` abre el XULIA 2 de la estación.
 
-   ```
-   piloto_ia\.venv\Scripts\python.exe piloto_ia\revisar.py
-   ```
+<a id="paso-2"></a>Para instalar el motor a mano: descarga de https://github.com/ggml-org/llama.cpp/releases los dos archivos CUDA 13 para `x64` (`bin-win-cuda` y `cudart`) y descomprímelos juntos en `%LOCALAPPDATA%\Xulia2\piloto\llama`.
 
-## Primera prueba, sin grabar nada
+## Encender la IA en XULIA 2
 
-```
-piloto_ia\.venv\Scripts\python.exe piloto_ia\comparar.py --texto --modelos gemma-4-12b
-```
+Viene **apagada**, y así XULIA funciona como siempre. Dile a XULIA:
 
-Usa 90 frases de ejemplo escritas en cada lengua. La primera vez descarga el modelo (7 GB). Sirve para ver si todo funciona y cuánto tarda en la placa. No muestra si XULIA entiende a personas reales.
+| Di | Qué ocurre |
+|---|---|
+| activar sugerencias | cuando no entiende un comando, muestra lo que haría la IA, **sin hacerlo** |
+| activar habla natural | la IA pasa a ejecutar; lo difícil de deshacer pide un «sí» |
+| desactivar sugerencias, o desactivar habla natural | vuelve a lo normal |
+
+El habla natural solo ejecuta cuando tu voz haya aprobado la prueba de abajo, en la misma lengua y con el mismo reconocedor que usa XULIA, el de Google. Antes de eso, solo sugiere. Si la IA no responde en 4 segundos, XULIA avisa y sigue con los comandos de siempre.
 
 ## Grabar
 
@@ -54,14 +56,18 @@ Para otra persona, usa un código, no el nombre:
 piloto_ia\.venv\Scripts\python.exe piloto_ia\grabar.py --persona p02 --idioma es
 ```
 
-## Comparar
+## Evaluar tu voz
+
+- `avaliar_voz.bat` usa solo reconocedores de la propia estación. Nada sale de ella.
+- `avaliar_voz_com_google.bat` **envía las grabaciones a Google**, que es el reconocedor de XULIA hoy. Es el que puede liberar el habla natural. Abrir el archivo es autorizar el envío, así que úsalo solo con el acuerdo de quien grabó.
+
+El informe dice si cada combinación cumple las marcas del plan: 54 de 60 pedidos bien, como mucho 1 acción equivocada, ningún disparo con la conversación y la mitad de las respuestas en 1,5 s o menos. También lista cada frase que falló.
+
+Para comparar los cuatro modelos (unos 39 GB de descarga), con XULIA cerrado:
 
 ```
-piloto_ia\.venv\Scripts\python.exe piloto_ia\transcribir.py --motores whisper parakeet
 piloto_ia\.venv\Scripts\python.exe piloto_ia\comparar.py --modelos gemma-4-12b qwen3.5-9b gpt-oss-20b gemma-4-26b
 ```
-
-Los cuatro modelos suman unos 39 GB de descarga. El informe dice, para cada combinación, si cumple las marcas del plan: 54 de 60 pedidos bien, como mucho 1 acción equivocada, ningún disparo con la conversación y la mitad de las respuestas en 1,5 s o menos. También lista cada frase que falló.
 
 ## Cuántas personas aguanta la estación
 

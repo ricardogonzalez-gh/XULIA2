@@ -5,6 +5,7 @@ Sin micrófono, sin placa y sin modelos.
 """
 import ast
 import contextlib
+import hashlib
 import http.server
 import io
 import json
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from unittest import mock
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +26,7 @@ import comparar
 import comun
 import decidir
 import grabar
+import preparar
 import servidor
 import transcribir
 
@@ -68,7 +71,7 @@ class Datos(unittest.TestCase):
             for d in lista:
                 for idioma in comun.IDIOMAS:
                     self.assertTrue(d.get(idioma, '').strip(), d)
-        for textos in (grabar.TEXTOS, grabar.MANDOS, decidir.TEXTOS):
+        for textos in (grabar.TEXTOS, grabar.MANDOS, decidir.TEXTOS, preparar.TEXTOS):
             self.assertEqual(set(textos['pt']), set(textos['es']))
 
     def test_cada_orden_existe_en_xulia(self):
@@ -223,12 +226,25 @@ class Carga(unittest.TestCase):
         self.assertTrue(0 < len(errores) < len(tiempos))
 
 
-class ServidorLlama(unittest.TestCase):
+class ServidorLlama(Privada):
     def test_solo_atiende_a_este_ordenador(self):
         for modelo in list(comun.leer_json('modelos.json')) + ['x.gguf']:
             a = servidor.argumentos(modelo, 4)
             self.assertEqual(a[a.index('--host') + 1], '127.0.0.1')
             self.assertEqual(a[a.index('-c') + 1], str(6144 * 4))
+
+    def test_usa_el_archivo_descargado(self):
+        archivo = os.path.join(comun.carpeta_privada('modelos'), comun.leer_json('modelos.json')['gemma-4-12b']['archivo'])
+        self.assertEqual(servidor.argumentos('gemma-4-12b')[0], '-hf')
+        open(archivo, 'w').close()
+        self.assertEqual(servidor.argumentos('gemma-4-12b')[:2], ['-m', archivo])
+
+    def test_no_mide_el_modelo_de_otro_servidor(self):
+        import socket
+        with socket.create_server(('127.0.0.1', 0)) as s, mock.patch.object(servidor, 'PUERTO', s.getsockname()[1]), \
+                mock.patch.object(servidor, 'ruta_llama', return_value='x'), self.assertRaises(SystemExit) as e:
+            servidor.Servidor('x.gguf').__enter__()
+        self.assertIn('Ya hay una IA', str(e.exception))
 
 
 class Audio:
@@ -326,6 +342,143 @@ class Transcribir(Privada):
         with mock.patch.object(sys, 'argv', ['transcribir.py', '--motores', 'google']), self.assertRaises(SystemExit) as e:
             transcribir.main()
         self.assertIn('--permito-google', str(e.exception))
+
+
+class Aprobar(Privada):
+    def resultado(self, veredicto, voz='google', idioma='pt'):
+        return {'modelo': 'gemma-4-12b', 'voz': voz, 'persona': 'p01', 'idioma': idioma, 'resumen': {'veredicto': veredicto}}
+
+    def lista(self):
+        return sorted(comun.cargar_json(os.path.join(self.tmp.name, 'aprobado.json'), {}))
+
+    def test_solo_aprueba_la_voz_que_cumple(self):
+        comparar.aprobar([self.resultado('CUMPLE', 'texto'), self.resultado('sin veredicto: 5 de 90 frases')])
+        self.assertEqual(self.lista(), [])
+        comparar.aprobar([self.resultado('CUMPLE'), self.resultado('NO CUMPLE: lento', idioma='es')])
+        self.assertEqual(self.lista(), ['pt/gemma-4-12b/google'])
+        comparar.aprobar([self.resultado('CUMPLE'), self.resultado('NO CUMPLE: lento')])   # otra persona no cumple
+        self.assertEqual(self.lista(), [])
+
+
+class Preparar(Privada):
+    DATOS = bytes(range(256)) * 5000
+
+    def servidor(self, corta=0):
+        """Sirve DATOS con reanudación; las primeras `corta` veces se corta a la mitad."""
+        prueba, pedidos = self, []
+
+        class Manejador(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                rango = self.headers.get('Range')
+                pedidos.append(rango)
+                desde = int(rango[6:-1]) if rango else 0
+                if desde >= len(prueba.DATOS):
+                    self.send_error(416)
+                    return
+                cuerpo = prueba.DATOS[desde:]
+                self.send_response(206 if rango else 200)
+                self.send_header('Content-Length', str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo[:len(cuerpo) // 2] if len(pedidos) <= corta else cuerpo)
+
+            def log_message(self, *_):
+                pass
+
+        s = http.server.HTTPServer(('127.0.0.1', 0), Manejador)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return f'http://127.0.0.1:{s.server_port}/x', pedidos
+
+    def test_descarga_reanuda_y_comprueba(self):
+        huella = hashlib.sha256(self.DATOS).hexdigest()
+        destino = os.path.join(self.tmp.name, 'x.gguf')
+        url, pedidos = self.servidor(corta=1)
+        with self.assertRaises(Exception):
+            preparar.descargar(url, destino, huella)
+        self.assertFalse(os.path.exists(destino))
+        preparar.descargar(url, destino, huella)
+        self.assertTrue(pedidos[1])
+        with open(destino, 'rb') as f:
+            self.assertEqual(f.read(), self.DATOS)
+        preparar.descargar(url, destino, huella)
+        self.assertEqual(len(pedidos), 2)
+
+    def test_un_archivo_danado_no_se_queda(self):
+        destino = os.path.join(self.tmp.name, 'x')
+        with self.assertRaises(OSError):
+            preparar.descargar(self.servidor()[0], destino, '0' * 64)
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith('x')], [])
+
+    def test_elige_la_cuda_13_mas_nueva(self):
+        nombres = ['llama-b1-bin-win-cuda-12.4-x64.zip', 'cudart-llama-bin-win-cuda-12.4-x64.zip', 'llama-b1-bin-win-cuda-13.5-x64.zip',
+                   'cudart-llama-bin-win-cuda-13.5-x64.zip', 'llama-b1-bin-win-cuda-13.5-arm64.zip', 'llama-b1-bin-win-cuda-13.10-x64.zip',
+                   'cudart-llama-b1-bin-win-cuda-13.10-x64.zip', 'llama-b1-bin-ubuntu-cuda-13.5-x64.tar.gz']
+        self.assertEqual([a['name'] for a in preparar.elegir_llama([{'name': n} for n in nombres])], nombres[5:7])
+        with self.assertRaises(RuntimeError):
+            preparar.elegir_llama([{'name': n} for n in nombres[:3]])
+
+    def preparacion(self, placas):
+        """Con los pasos de instalar simulados; `placas` = lo que contesta la placa en cada consulta."""
+        import revisar
+        placas, vistos = list(placas), []
+        p = preparar.Preparacion('pt', lambda e, x: vistos.append((e, x)), lambda: bool(placas), lambda s: None)
+        for paso in ('piloto', 'xulia', 'llama', 'modelo'):
+            setattr(p, 'paso_' + paso, lambda avance: None)
+        p._dispositivos = lambda: None
+        actual = [None]
+
+        def placa():
+            actual[0] = placas.pop(0)
+            return actual[0] != 'nada', 'RTX'
+        resumen = {'mediana': 0.7, 'bien': 60, 'pedidos': 60, 'disparos': 0, 'conversaciones': 30, 'errores': 0}
+        resultados = [{'idioma': i, 'resumen': resumen} for i in comun.IDIOMAS]
+        uso = mock.Mock(free=100e9)
+        with mock.patch.object(revisar, 'placa', placa), mock.patch.object(revisar, 'llama', lambda: (actual[0] == 'bien', '')), \
+                mock.patch.object(comparar, 'medir', return_value=(resultados, 'x.md')), \
+                mock.patch.object(preparar, 'volver_al_reiniciar') as volver, mock.patch('shutil.disk_usage', return_value=uso):
+            return p.recorrer(), vistos, volver
+
+    def test_espera_el_controlador_y_sigue_sola(self):
+        fin, vistos, volver = self.preparacion(['nada', 'nada', 'viejo', 'bien', 'x'])
+        self.assertTrue(fin)
+        t = preparar.TEXTOS['pt']
+        textos = [x for _, x in vistos if x]
+        self.assertEqual([textos.count(t['falta_driver']), textos.count(t['driver_viejo'])], [1, 1])
+        self.assertIn('0,7 s', textos[-1])
+        self.assertIn('60 de 60', textos[-1])
+        self.assertEqual([c.args[0] for c in volver.call_args_list], [True, True, False])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'preparado.json')))
+
+    def test_cerrar_la_ventana_la_detiene(self):
+        fin, _, volver = self.preparacion(['nada'])
+        self.assertFalse(fin)
+        volver.assert_called_once_with(True)
+
+    def test_reintenta_y_despues_lo_cuenta(self):
+        vistos, veces = [], []
+        p = preparar.Preparacion('es', lambda e, x: vistos.append((e, x)), dormir=lambda s: veces.append(s))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(p._con_reintentos('modelo', mock.Mock(side_effect=OSError('sin red'))))
+            self.assertTrue(p._con_reintentos('llama', mock.Mock(side_effect=[OSError('x'), None])))
+        self.assertEqual(len(veces), preparar.INTENTOS)
+        self.assertTrue(any('sin red' in (x or '') and e['modelo'][0] == 'mal' for e, x in vistos))
+
+    def test_el_motor_queda_en_una_sola_carpeta(self):
+        zips = {}
+        for nombre, dentro in (('llama-b1-bin-win-cuda-13.5-x64.zip', 'build/bin/llama-server.exe'), ('cudart-llama-bin-win-cuda-13.5-x64.zip', 'cublas64_13.dll')):
+            memoria = io.BytesIO()
+            with zipfile.ZipFile(memoria, 'w') as z:
+                z.writestr(dentro, 'x')
+            zips[nombre] = memoria.getvalue()
+        version = json.dumps({'tag_name': 'b1', 'assets': [{'name': n, 'browser_download_url': n} for n in zips]}).encode()
+
+        def descargar(url, destino, *_):
+            with open(destino, 'wb') as f:
+                f.write(zips[url])
+        with mock.patch('urllib.request.urlopen', return_value=io.BytesIO(version)), mock.patch.object(preparar, 'descargar', descargar):
+            preparar.Preparacion('pt', lambda *_: None).paso_llama(lambda d: None)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp.name, 'llama'))), ['completo.txt', 'cublas64_13.dll', 'llama-server.exe'])
 
 
 if __name__ == '__main__':

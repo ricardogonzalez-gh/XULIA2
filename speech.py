@@ -33,6 +33,7 @@ EVENTS = {
         'dictation_off': "Dictado apagado",
         'no_buttons': "Nada que numerar aquí",
         'mic_error': "Micrófono no disponible",
+        'ia_confirm': "Necesito tu respuesta",
     },
     'pt': {
         'activated': "Ativada",
@@ -42,6 +43,7 @@ EVENTS = {
         'dictation_off': "Ditado desligado",
         'no_buttons': "Nada para numerar aqui",
         'mic_error': "Microfone indisponível",
+        'ia_confirm': "Preciso da sua resposta",
     },
 }
 _PRIMARY_LANGUAGE = {'pt': 0x16, 'es': 0x0A}   # id de idioma primario de Windows

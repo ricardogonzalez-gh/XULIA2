@@ -143,9 +143,40 @@ def main():
     if not conjuntos:
         raise SystemExit("No hay transcripciones. Antes: grabar.py y transcribir.py (o usa --texto).")
     situaciones = [s for s in leer_json('situaciones.json') if not a.solo or s['id'] in a.solo]
+    resultados, ruta = medir(a.modelos, conjuntos, situaciones)
+    if not resultados:
+        raise SystemExit("Ningún modelo llegó a responder.")
+    print('\n' + informe(resultados) + '\nGuardado en ' + ruta)
+    for clave in aprobar(resultados):
+        print("APROBADO para XULIA2:", clave)
+
+
+def aprobar(resultados):
+    """Anota en aprobado.json qué idioma/modelo/voz cumplió con personas; sin eso ia.py solo sugiere.
+
+    Las frases escritas de ejemplo no cuentan. Si alguien no cumple, la combinación deja de estar aprobada."""
+    ruta = os.path.join(carpeta_privada(), 'aprobado.json')
+    lista, nuevas = cargar_json(ruta, {}), {}
+    for r in resultados:
+        if r['voz'] == 'texto' or r['resumen']['veredicto'].startswith('sin'):
+            continue
+        clave = f"{r['idioma']}/{r['modelo']}/{r['voz']}"
+        nuevas[clave] = nuevas.get(clave, True) and r['resumen']['veredicto'] == 'CUMPLE'
+    for clave, cumple in nuevas.items():
+        if cumple:
+            lista[clave] = time.strftime('%Y-%m-%d')
+        else:
+            lista.pop(clave, None)
+    if nuevas:
+        guardar_json(ruta, lista)
+    return [c for c, cumple in nuevas.items() if cumple]
+
+
+def medir(modelos, conjuntos, situaciones):
+    """(resultados, ruta del informe). Guarda después de cada conjunto."""
     base = os.path.join(carpeta_privada('resultados'), time.strftime('comparacion-%Y%m%d-%H%M%S'))
     resultados = []
-    for modelo in a.modelos:
+    for modelo in modelos:
         nombre = os.path.basename(modelo)
         print(f"Cargando {nombre} (la primera vez se descarga)...")
         try:
@@ -159,12 +190,9 @@ def main():
                     guardar_json(base + '.json', resultados)   # si un modelo falla, lo anterior no se pierde
         except SystemExit as exc:
             print(f"{nombre}: {exc}")
-    if not resultados:
-        raise SystemExit("Ningún modelo llegó a responder.")
-    texto = informe(resultados)
     with open(base + '.md', 'w', encoding='utf-8') as f:
-        f.write(texto)
-    print('\n' + texto + '\nGuardado en ' + base + '.md')
+        f.write(informe(resultados))
+    return resultados, base + '.md'
 
 
 if __name__ == '__main__':
