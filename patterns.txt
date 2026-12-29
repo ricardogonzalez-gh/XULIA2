@@ -48,7 +48,7 @@ escape=\b(escape|esc)\b
 menu_contexto=^\s*(?:abrir\s+)?(?:el\s+)?men[uú]\s+(?:del?\s+contexto|contextual)\s*$
 borrarpalabra=\b(borrar\s*palabra|borrarpalabra|apagar palavra)\b
 borraranteriorpalabra=\b(borrar\s*anterior\s*palabra|borrar-anterior-palabra|borraranteriorpalabra|apagar anterior palavra)\b
-borrarsiguientepalabra=\b(borrar\s*siguiente\s*palabra|borrarsiguientepalabra|apagar próxima palavra)\b
+borrarsiguientepalabra=\b(borrar\s*siguiente\s*palabra|borrar\s*palabra\s*siguiente|borrarsiguientepalabra|apagar próxima palavra)\b
 borrarlinea=\b(borrar\s*l[íi]nea|borrarlinea|apagar linha)\b
 backspace=\b(?:retroceso|backspace|eliminar|excluir|apagar|borrar(?!\s*(?:palabra|siguiente\s*palabra|l[íi]nea|ultima\s+frase|última\s+frase|frase)))\b
 delete=\b(suprimir|delete)\b
@@ -113,7 +113,7 @@ raton_despacio=\b(rat[oó]n\s+despacio|máis lento)\b
 raton_diagonal_dos=\brat[oó]n\s+diagonal\s+dos\b
 raton_diagonal_tres=\brat[oó]n\s+diagonal\s+tres\b
 raton_diagonal_cuatro=\brat[oó]n\s+diagonal\s+cuatro\b
-raton_diagonal=\brat[oó]n\s+diagonal\b
+raton_diagonal=\brat[oó]n\s+diagonal(?:\s+(?:uno|1))?\b
 raton_centro=\b(rat[oó]n\s+centro|mover centro)\b
 raton_cuadrante_dos=\brat[oó]n\s+cuadrante\s+(?:dos|2)\b
 raton_cuadrante_tres=\brat[oó]n\s+cuadrante\s+(?:tres|3)\b
@@ -154,13 +154,13 @@ levantar_control=\b(liberar control|levantar\s*control|soltar\s*control|liberar\
 levantar_alternativo_grafico=\b(levantar menu gráfico|levantar\s*alternativo\s*gr[aá]fico|soltar\s*altgr|liberar\s*altgr)\b
 levantar_alternativo=\b(liberar menu|levantar\s*alternativo|soltar\s*alt|liberar\s*alt)\b
 alternativo_grafico=\b(pressionar menu gráfico|alternativo\s*gr[aá]fico|altgr|altgr|alt\s*gr)\b
-alternativo=\b(pressionar menu|alternativo|pulsar\s*alt|mantener\s*alt)\b
+alternativo=\b(pressionar menu|(?:pulsar\s*)?alternativo|pulsar\s*alt|mantener\s*alt)\b
 
 # Selection hold/release (Shift)
 pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*seleccion|mantener\s*selecci[oó]n|mantener\s*seleccion|pulsar\s*shift|mantener\s*shift)\b
 levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b
 
-activate=\b(activar|ativar)\b
+activate=\b(?:xulia\s+)?(activar|ativar)\b
 deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b
 pause=\b(pausar|silenciar|temporalmente|deshabilitar temporalmente|desativar temporariamente)\b
 
@@ -217,9 +217,9 @@ arroba=\barroba\b
 porcentaje=\b(porcentaje|porcentagem)\b
 sostenido=\b(sostenido|sustenido)\b
 euro=\beuro\b
-mayorque=\b(mayor|maior)\b
-menorque=\b(menor|menor)\b
-iguala=\bigual\b
+mayorque=\b(?:mayor|maior)(?:\s*que)?\b
+menorque=\bmenor(?:\s*que)?\b
+iguala=\bigual(?:\s*a)?\b
 ampersan=\bampersand\b
 abrirexclamacion=\babrir exclamaci[oó]n|abrirexclamacion|exclamação\b
 cerrarexclamacion=\bcerrar exclamaci[oó]n|cerrarexclamacion\b

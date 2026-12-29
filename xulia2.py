@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import threading
+import itertools
 import math
 import time
 import tkinter as tk
@@ -1118,36 +1119,61 @@ class VoiceControlAssistant:
                 # give up silently (we already printed the message to console)
                 pass
 
-    def _get_recognized_command(self, text: str):
-        """Return the first command key that matches `text`, or None."""
-        # Strip an optional leading 'comando' prefix before matching
-        stripped = self._strip_command_prefix(text)
-        if getattr(self, 'spell_mode', False):
-            stripped = self._strip_tecla_prefix(stripped)
-        normalized = (stripped or "").lower()
-        # If a correction window is open, route commands to it exclusively
-        try:
-            if getattr(self, '_correction_window', None) is not None:
-                handled = False
-                try:
-                    handled = self._handle_correction_command(stripped, normalized)
-                except Exception:
-                    handled = False
-                if handled:
-                    return
-        except Exception:
-            pass
-        try:
-            for key, pattern in self.commands.items():
-                try:
-                    match = pattern.search(stripped)
-                except Exception:
-                    match = pattern.search(normalized)
+    # --- ¿La frase es un comando? ---
+    # Cuenta la FRASE ENTERA: "final" pulsa Fin, pero "el resultado final fue bueno" no hace nada. Casando en
+    # cualquier punto, casi toda conversación que oía el micrófono ejecutaba algo.
+    _TAKES_NAME = ('button', 'menu', 'click_button')   # "botón guardar": tras la regla viene un nombre libre
+    MAX_NAME_WORDS = 6
+    MAX_SEQUENCE_WORDS = 8
+
+    def _whole_commands(self, text, keys=None):
+        """Genera (clave, match, frase) de las reglas con acción que casan con la frase entera, por orden."""
+        phrase = (self._strip_command_prefix(text) or "").strip()
+        phrase = phrase.strip(" .,;:!?¡¿…") or phrase
+        without_tecla = (self._strip_tecla_prefix(phrase) or "").strip()   # "tecla intro"
+        for candidate in dict.fromkeys((phrase, without_tecla)):
+            if not candidate:
+                continue
+            for key, pattern in list(self.commands.items()):
+                if key not in self._command_handlers or (keys is not None and key not in keys):
+                    continue
+                if key not in self._TAKES_NAME:
+                    match = pattern.fullmatch(candidate)
+                else:
+                    match = pattern.match(candidate) if len(candidate.split()) <= self.MAX_NAME_WORDS else None
                 if match:
-                    return key
-        except Exception:
-            pass
-        return None
+                    yield key, match, candidate
+
+    def _command_sequence(self, text, keys=None):
+        """Teclas dichas seguidas, sin pausa ("abajo abajo intro"): [(clave, match, frase)]. Vacía si sobra
+        alguna palabra o si algo no es una tecla o un símbolo: solo se encadena lo que no hace daño."""
+        words = (self._strip_command_prefix(text) or "").split()
+        if not 2 <= len(words) <= self.MAX_SEQUENCE_WORDS:
+            return []
+        allowed = self._repeatable_command_keys if keys is None else self._repeatable_command_keys & set(keys)
+        found = []
+        while words:
+            for size in range(len(words), 0, -1):
+                command = next(self._whole_commands(" ".join(words[:size]), allowed), None)
+                if command:
+                    found.append(command)
+                    words = words[size:]
+                    break
+            else:
+                return []
+        return found
+
+    def _get_recognized_command(self, text: str):
+        """La clave del comando que es la frase, o None. No ejecuta nada."""
+        keys = self._spell_keys() if getattr(self, 'spell_mode', False) else None
+        command = next(self._whole_commands(text, keys), None) or next(iter(self._command_sequence(text, keys)), None)
+        return command[0] if command else None
+
+    def _spell_keys(self):
+        """Las reglas que valen en el modo deletrear, con las claves tal como están en el archivo."""
+        allowed = set(self._spell_allowed) | {'salir_modo_deletrear', 'modo_deletrear', 'por_repeticiones'}
+        plain = str.maketrans({' ': None, 'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ñ': 'n'})
+        return {key for key in self.commands if key in allowed or key.translate(plain) in allowed}
 
     def _handle_repeat_count(self, match, text, normalized):
         """Store the one-shot repeat count from a 'por N' command."""
@@ -1575,6 +1601,8 @@ class VoiceControlAssistant:
             except Exception:
                 pass
             return
+        if getattr(self, '_correction_window', None) is not None and self._handle_correction_command(stripped, normalized):
+            return
         # Con la rejilla abierta: "cancelar", un número (casilla o posición) o cualquier otro comando
         if self.grid.visible and not self.dictation_mode and self._handle_grid_mode(text, stripped):
             self._panel_last = (time.time(), stripped, 'done')
@@ -1585,120 +1613,74 @@ class VoiceControlAssistant:
             self._panel_last = (time.time(), stripped, 'done')   # _handle_buttons_mode lo corrige si no se pudo
             if self._handle_buttons_mode(text, stripped):
                 return
-        # If dictation mode is active, only allow certain commands while dictating.
+        # Dictando solo valen estos comandos, y diciendo solo eso: en medio de una frase son texto
         if getattr(self, 'dictation_mode', False):
-            try:
-                # check for explicit commands that should still function while dictating
-                for cmd_key in ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear', 'salir_modo_deletrear', 'hide_help', 'help'):
-                    pat = self.commands.get(cmd_key)
-                    if pat and pat.search(stripped):
-                        handler = self._command_handlers.get(cmd_key)
-                        if handler:
-                            try:
-                                handler(None, stripped, normalized)
-                            except Exception:
-                                pass
-                        return
-            except Exception:
-                pass
-            # otherwise treat the entire recognized phrase as dictation text
-            try:
-                self._dictate_text(stripped)
-            except Exception:
-                pass
-            return
-        # Process commands in the order defined by the configuration (self.commands is ordered)
-        try:
-            # If we are in spell mode, restrict matching to the allowed spell keys
-            if getattr(self, 'spell_mode', False):
-                # In spell mode, strip optional 'tecla' (or configured prefix)
-                stripped_spell = self._strip_tecla_prefix(stripped)
-                normalized_spell = (stripped_spell or '').lower()
-                allowed = set(self._spell_allowed)
-                allowed.update(['salir_modo_deletrear','modo_deletrear','por_repeticiones'])
-                for key in list(self.commands.keys()):
-                    # allow keys that match either the literal key or a normalized form
-                    key_norm = key.replace(' ', '').replace('á', 'a').replace('é', 'e').replace('í', 'i').replace('ó', 'o').replace('ú', 'u').replace('ñ', 'n')
-                    if key not in allowed and key_norm not in allowed:
-                        continue
-                    pattern = self.commands.get(key)
-                    try:
-                        match = pattern.search(stripped_spell)
-                    except Exception:
-                        match = pattern.search(normalized_spell)
-                    if not match:
-                        continue
-                    handler = self._command_handlers.get(key)
-                    if handler:
-                        try:
-                            try:
-                                matched_text = match.group(0) if match else ''
-                            except Exception:
-                                matched_text = ''
-                            print(f"Comando reconocido (deletrear): key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, None)
-                            handled = self._dispatch_command_handler(key, handler, match, stripped_spell, normalized_spell)
-                            if handled:
-                                self._panel_last = (time.time(), text, 'done')
-                                return
-                        except Exception as e:
-                            self._panel_last = (time.time(), text, 'failed')
-                            print(f"Error handling spell command '{key}': {e}")
-                            traceback.print_exc()
-                            return
-                # nothing matched in spell mode
-                self._panel_last = (time.time(), text, 'refused')
-                self.notify('Comando no reconocido en modo deletrear')
+            for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+                self._command_handlers[key](match, phrase, phrase.lower())
                 return
-            else:
-                for key, pattern in self.commands.items():
-                    try:
-                        match = pattern.search(stripped)
-                    except Exception:
-                        # fallback to searching normalized text
-                        match = pattern.search(normalized)
-                    if not match:
-                        continue
-                    handler = self._command_handlers.get(key)
-                    if handler:
-                        try:
-                            # Log the recognized command key and matched text
-                            try:
-                                matched_text = match.group(0) if match else ''
-                            except Exception:
-                                matched_text = ''
-                            print(f"Comando reconocido: key='{key}' matched='{matched_text}' text='{text}'")
-                            self._panel_last = (time.time(), text, None)
-                            # Pass the stripped text to handlers so they receive the command without the word 'comando'
-                            handled = self._dispatch_command_handler(key, handler, match, stripped, normalized)
-                            if handled:
-                                self._panel_last = (time.time(), text, 'done')
-                                # If a single-use shift was active, release it after handling the next command
-                                try:
-                                    if getattr(self, '_single_shift', False) and key != 'una_mayuscula':
-                                        pyautogui.keyUp('shift')
-                                        self._single_shift = False
-                                        self._shift_locked = False
-                                        self.notify('Mayúscula (única) desactivada')
-                                except Exception:
-                                    pass
-                                return
-                        except Exception as e:
-                            self._panel_last = (time.time(), text, 'failed')
-                            print(f"Error handling command '{key}': {e}")
-                            traceback.print_exc()
-                            return
-        except Exception as e:
-            print(f"Error iterating commands: {e}")
-            traceback.print_exc()
-
-        # If nothing matched and dictation mode is active, treat as dictation
-        if self.dictation_mode:
-            self._dictate_text(text)
+            leave = self._leaves_dictation(stripped)
+            if leave is not None:
+                self._dictate_text(stripped[:leave])
+                self._command_handlers['dictation_off'](None, stripped, normalized)
+                return
+            self._dictate_text(stripped)
             return
-
-        # finally, generic mouse fallback
+        spelling = getattr(self, 'spell_mode', False)
+        keys = self._spell_keys() if spelling else None
+        commands = self._whole_commands(text, keys)
+        first = next(commands, None)
+        if first is None:
+            for key, match, phrase in self._command_sequence(text, keys):
+                if not self._run_command(key, match, phrase, text):
+                    break
+                first = key
+            if first is not None:
+                return
+        else:
+            for key, match, phrase in itertools.chain((first,), commands):
+                if self._run_command(key, match, phrase, text) is not False:
+                    return
+        if spelling:
+            self._panel_last = (time.time(), text, 'refused')
+            self.notify('Comando no reconocido en modo deletrear')
+            return
         self._handle_generic_mouse_commands(normalized)
+
+    # se dicen dictando; cualquier otra cosa se escribe
+    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear', 'salir_modo_deletrear',
+                        'hide_help', 'help')
+
+    def _leaves_dictation(self, phrase):
+        """"...y nada más, salir del dictado": dónde empieza la orden de salir, si la frase TERMINA en ella."""
+        rule = self.commands.get('dictation_off')
+        for match in rule.finditer(phrase) if rule else ():
+            if not phrase[match.end():].strip(" .,;:!?…"):
+                return match.start()
+        return None
+
+    def _run_command(self, key, match, phrase, heard):
+        """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
+        print(f"Comando reconocido: key='{key}' text='{heard}'")
+        self._panel_last = (time.time(), heard, None)
+        try:
+            handled = self._dispatch_command_handler(key, self._command_handlers[key], match, phrase, phrase.lower())
+        except Exception as exc:
+            self._panel_last = (time.time(), heard, 'failed')
+            print(f"Error handling command '{key}': {exc}")
+            traceback.print_exc()
+            return None
+        if not handled:
+            return False
+        self._panel_last = (time.time(), heard, 'done')
+        # "una mayúscula" vale para lo siguiente que se haga
+        if getattr(self, '_single_shift', False) and key != 'una_mayuscula' and not getattr(self, 'spell_mode', False):
+            try:
+                pyautogui.keyUp('shift')
+                self._single_shift = self._shift_locked = False
+                self.notify('Mayúscula (única) desactivada')
+            except Exception:
+                pass
+        return True
 
     def _dictate_text(self, phrase):
         try:
@@ -2978,7 +2960,7 @@ class VoiceControlAssistant:
         # (incluye la palabra suelta "botones"/"botões", el gatillo de la 1.5: antes caía en el comando
         # click_button y SACABA del modo)
         show_pattern = self.commands.get("buttons_show")
-        if show_pattern and show_pattern.search(stripped):
+        if show_pattern and show_pattern.fullmatch(stripped):
             self._handle_buttons_show(None, stripped, stripped.lower())
             return True
         if self._BUTTONS_CANCEL.fullmatch(stripped):
@@ -2988,7 +2970,7 @@ class VoiceControlAssistant:
         # consultar la ayuda no cuesta el modo: quien la abre la necesita justo aquí
         for key in ("help", "hide_help"):
             pattern, handler = self.commands.get(key), self._command_handlers.get(key)
-            if pattern and handler and pattern.search(stripped):
+            if pattern and handler and pattern.fullmatch(stripped):
                 handler(None, stripped, stripped.lower())
                 return True
         number = spoken_number(stripped)
@@ -3791,29 +3773,21 @@ class VoiceControlAssistant:
         self.notify("No se encontró la pestaña de cinta solicitada")
 
     def _handle_generic_mouse_commands(self, normalized):
-        if "mover rat[oó]n" in normalized or "mover mouse" in normalized or "ir a" in normalized:
+        # también con la frase entera: "voy a duplicar el documento" no es un doble clic
+        coords = re.findall(r"\d{2,4}", normalized) if re.match(r"(?:mover (?:rat[oó]n|mouse)|ir a)\b", normalized) else []
+        if len(coords) == 2:
             self.mouse_direction = None
-            coords = re.findall(r"(\d{2,4})", normalized)
-            if len(coords) >= 2:
-                x, y = int(coords[0]), int(coords[1])
-                pyautogui.moveTo(x, y, duration=0.2)
-                self.notify(f"Ratón movido a {x},{y}")
+            pyautogui.moveTo(int(coords[0]), int(coords[1]), duration=0.2)
+            self.notify("Ratón movido a {},{}".format(*coords))
+            return
+        for phrase, action, done in ((r"clic(?:ar)? izquierdo", lambda: pyautogui.click(button="left"), "Clic izquierdo realizado"),
+                                     (r"clic(?:ar)? derecho", lambda: pyautogui.click(button="right"), "Clic derecho realizado"),
+                                     (r"duplicar|doble clic", pyautogui.doubleClick, "Doble clic realizado")):
+            if re.fullmatch(rf"(?:hacer )?(?:{phrase})", normalized.strip()):
+                self.mouse_direction = None
+                action()
+                self.notify(done)
                 return
-        if "clic izquierdo" in normalized or "clicar izquierdo" in normalized:
-            self.mouse_direction = None
-            pyautogui.click(button="left")
-            self.notify("Clic izquierdo realizado")
-            return
-        if "clic derecho" in normalized or "clicar derecho" in normalized:
-            self.mouse_direction = None
-            pyautogui.click(button="right")
-            self.notify("Clic derecho realizado")
-            return
-        if "duplicar" in normalized or "doble clic" in normalized:
-            self.mouse_direction = None
-            pyautogui.doubleClick()
-            self.notify("Doble clic realizado")
-            return
         self._panel_last = (time.time(), normalized, 'refused')
         self.notify("Comando no reconocido")
 
