@@ -11,19 +11,20 @@ Abre `preparar_estacao.bat`. No pregunta nada y no necesita clics:
 1. instala Python, si falta, y los programas de la IA y de XULIA 2;
 2. descarga el motor de la IA y el modelo Gemma 12B (unos 10 GB en total);
 3. espera el controlador de la placa de vídeo. **Se puede abrir antes de instalar el controlador:** cuando esté, la preparación sigue sola. Si Windows se reinicia, se abre de nuevo una vez;
-4. prueba 90 frases en cada lengua y muestra el resultado en lenguaje sencillo.
+4. prueba 90 frases en cada lengua y muestra el resultado en lenguaje sencillo;
+5. abre el XULIA 2 completo, con la IA en modo de sugerencia. Si hay otro XULIA abierto, de la versión 1.5 o 2.0, espera a que lo cierres: dos programas oyendo a la vez lo harían todo dos veces. Nunca cierra el otro por su cuenta.
 
-Si solo tienes ese archivo suelto, descarga todo en `%LOCALAPPDATA%\Xulia2\programa`. No instala controladores ni BIOS: solo avisa si Windows señala algún dispositivo con problemas.
+Ese archivo puede estar suelto, por ejemplo en Descargas. Guarda el programa en `%LOCALAPPDATA%\Xulia2\programa` y no toca ninguna otra carpeta de XULIA. Abre el mismo archivo siempre que quieras usar XULIA con IA: trae la versión nueva, si la hay, y aprovecha lo que ya se descargó y se probó. No instala controladores ni BIOS: solo avisa si Windows señala algún dispositivo con problemas.
 
 Windows puede mostrar un aviso de seguridad al abrir el archivo o al instalar Python.
 
-Después, `abrir_xulia.bat` abre el XULIA 2 de la estación.
+Sin internet, `abrir_xulia.bat`, dentro de la carpeta del programa, abre XULIA 2 directamente.
 
 <a id="paso-2"></a>Para instalar el motor a mano: descarga de https://github.com/ggml-org/llama.cpp/releases los dos archivos CUDA 13 para `x64` (`bin-win-cuda` y `cudart`) y descomprímelos juntos en `%LOCALAPPDATA%\Xulia2\piloto\llama`.
 
 ## Encender la IA en XULIA 2
 
-Viene **apagada**, y así XULIA funciona como siempre. Dile a XULIA:
+En el programa viene **apagada**, y así XULIA funciona como siempre. `preparar_estacao.bat` enciende las sugerencias la primera vez. Para cambiar, dile a XULIA:
 
 | Di | Qué ocurre |
 |---|---|

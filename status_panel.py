@@ -4,14 +4,16 @@ Quien controla el PC solo por voz necesita saber DÓNDE ESTÁ y QUÉ PUEDE DECIR
 Adaptado del panel y de la barra de dicas de la versión 1.5 de XULIA, cuyo diseño nació de pruebas con
 usuarios reales (tamaños y contrastes pensados para leerse de un vistazo):
 
-  PANEL (392 x 44 px)  micrófono · lo último que se oyó entre comillas (amarillo; blanco si no se entendió) ·
-                       MODO · estado (escuchando / hecho / no entendí) · fichas (AA, SEL, ×3, acento…)
+  PANEL (392 x 44 px)  micrófono, con un anillo que se mueve con la voz · lo último que se oyó entre comillas
+                       (amarillo; blanco si no se entendió) · MODO · estado (escuchando / te escucho /
+                       entendiendo / hecho / no entendí) · fichas (AA, SEL, ×3, acento…). Va en el hueco libre
+                       de la barra de tareas (taskbar.py); el dibujo está en panel_art.py
   BARRA DE DICA        tarjeta de 2-3 líneas encima del panel: cómo actuar y cómo salir. Fija si hay que saber
                        cómo volver (desactivada, en pausa…); en los demás modos sale unos segundos al entrar.
 
 Los dos: no roban el foco, no salen en Alt+Tab y dejan pasar el clic (WS_EX_NOACTIVATE | TOOLWINDOW |
 TRANSPARENT), así que nunca estorban lo que se está haciendo. Se consulta el estado del asistente cada
-300 ms (no depende de que cada cambio avise). En el dictado nunca se muestra lo dictado.
+150 ms (no depende de que cada cambio avise). En el dictado nunca se muestra lo dictado.
 
 Se apaga con `[general] panel = no` en %APPDATA%\\Xulia2\\config.ini.
 """
@@ -23,19 +25,13 @@ import tkinter as tk
 import tkinter.font as tkfont
 from ctypes import wintypes
 
-# --- colores y medidas de la 1.5 --------------------------------------------------------------
-FONDO = "#3F2252"        # tarjeta del panel
-LAVANDA = "#B4A2CC"      # borde del panel
-AMARILLO = "#EEC833"     # lo que se oyó / alertas
-BLANCO = "#FFFFFF"
-ESCUCHANDO = "#6BC9A6"   # señal "escuchando"
-RECHAZO = "#D27F7B"      # señal "error" / desactivada / no entendí
+import panel_art
+from panel_art import ALTO, AMARILLO, ANCHO, ANCHO_MINIMO, BLANCO, BORDE, CLAVE, ESCUCHANDO, FONDO, RECHAZO
+from taskbar import GAP, Taskbar
+
+# --- colores y medidas: los del panel están en panel_art ---------------------------------------
 DICA_FONDO, DICA_BORDE = "#1D212B", "#3A4152"
 DICA_T1, DICA_T2 = "#F2F4F8", "#9FB4D4"
-CLAVE = "#FF00FF"        # color que la ventana deja transparente (las esquinas redondeadas)
-
-ANCHO, ALTO, PAD, MIC, GAP, CHIP_ALTO, CHIP_GAP, RADIO = 392, 44, 5, 34, 7, 20, 4, 9
-PX_HABLA, PX_LINEA2, PX_CHIP = 16, 14, 11   # tamaños en píxeles
 MARGEN = 14                # de la esquina inferior izquierda del área de trabajo
 DICA_PAD_X, DICA_PAD_Y, DICA_RADIO = 22, 12, 14
 
@@ -43,41 +39,44 @@ PERSISTENT_HINTS = {'inactive', 'paused', 'accent'}
 HINT_SECONDS = 8           # segundos de la dica al entrar en un modo; se va antes si ya se dijo algo
 HINT_SECONDS_BY_MODE = {'buttons': 3, 'grid': 0}   # tapan números; la rejilla lleva su propia leyenda
 LAST_SECONDS = 4         # cuánto se queda "lo último que se oyó" antes de volver al texto de reposo
-POLL_MS = 300
+POLL_MS = 150
+LEVELS = 4               # tamaños del anillo de la voz: sin escalones se redibujaría en cada vuelta
 
 # modo -> (nombre, cómo actuar, cómo salir, reposo)
 TEXTS = {
     'es': {
-        'command': ("COMANDO", "«modo dictado» para escribir", "«mostrar botones» o «mostrar rejilla» para usar el ratón", "di un comando"),
+        'command': ("COMANDO", "«mostrar comandos»: todo lo que puedes decir", "«modo dictado» para escribir · «mostrar botones» o «mostrar rejilla» para hacer clic", "puedes hablar"),
         'dictation': ("DICTADO", "Lo que digas se escribe en la ventana activa",
                       "«salir del modo dictado» para volver a los comandos", "dictando…"),
         'spell': ("DELETREAR", "Di una letra: «alicante» a, «bilbao» b, «roma» r…",
-                  "«salir del modo deletrear» para volver", "di una letra"),
+                  "«listo» para terminar · «mostrar comandos»: todas las letras", "di una letra"),
         'accent': ("ACENTO", "Di la vocal como al deletrear: «alicante» para á", "", "di la vocal"),
         'grid': ("REJILLA", "Di «casilla N» (1 a 300) para mover el cursor; «posición 1-9» afina",
                  "«cancelar» para cerrarla", "di «casilla N»"),
         'buttons': ("BOTONES", "Di el número para hacer clic (por ejemplo «doce» o «número doce»)",
                     "los números vuelven para el siguiente · «cancelar» sale", "di el número"),
-        'inactive': ("DESACTIVADA", "No ejecuto comandos", "Di «activar» para volver", "di «activar»"),
-        'paused': ("EN PAUSA", "Silencio temporal", "Después quedará desactivada: di «activar»", "en pausa"),
-        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
-        'inactive_state': "desactivada", 'paused_state': "en pausa",
+        'inactive': ("DORMIDA", "No ejecuto comandos", "Di «xulia despertar» para volver", "di «xulia despertar»"),
+        'paused': ("EN PAUSA", "Silencio temporal", "Después quedará dormida: di «xulia despertar»", "en pausa"),
+        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN", 'scroll': "PÁGINA",
+        'hearing': "te escucho", 'thinking': "entendiendo", 'wait': "un momento…",
+        'inactive_state': "no obedezco", 'paused_state': "en pausa",
     },
     'pt': {
-        'command': ("COMANDO", "«modo ditado» para escrever", "«mostrar botões» ou «mostrar grade» para usar o mouse", "diga um comando"),
+        'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer", "«modo ditado» para escrever · «mostrar botões» ou «grade» para clicar", "pode falar"),
         'dictation': ("DITADO", "O que você disser é escrito na janela ativa",
                       "«sair do ditado» para voltar aos comandos", "ditando…"),
-        'spell': ("SOLETRAR", "Diga uma letra: «alicante» a, «bilbao» b, «roma» r…",
-                  "«sair do modo soletrar» para voltar", "diga uma letra"),
-        'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alicante» para á", "", "diga a vogal"),
+        'spell': ("SOLETRAR", "Diga uma letra: «alfa» a, «bravo» b, «romeu» r…",
+                  "«pronto» para terminar · «mostrar comandos»: todas as letras", "diga uma letra"),
+        'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alfa» para á", "", "diga a vogal"),
         'grid': ("GRADE", "Diga «célula N» (1 a 300) para mover o cursor; «posição 1-9» ajusta",
                  "«cancelar» para fechá-la", "diga «célula N»"),
         'buttons': ("BOTÕES", "Diga o número para clicar (por exemplo «doze» ou «número doze»)",
                     "os números voltam para o próximo · «cancelar» sai", "diga o número"),
-        'inactive': ("DESATIVADA", "Não executo comandos", "Diga «ativar» para voltar", "diga «ativar»"),
-        'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica desativada: diga «ativar»", "em pausa"),
-        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
-        'inactive_state': "desativada", 'paused_state': "em pausa",
+        'inactive': ("DORMINDO", "Não executo comandos", "Diga «xulia acordar» para voltar", "diga «xulia acordar»"),
+        'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica dormindo: diga «xulia acordar»", "em pausa"),
+        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE", 'scroll': "ROLANDO",
+        'hearing': "ouvindo você", 'thinking': "entendendo", 'wait': "um instante…",
+        'inactive_state': "não obedeço", 'paused_state': "em pausa",
     },
 }
 MODES = ('command', 'dictation', 'spell', 'accent', 'grid', 'buttons', 'inactive', 'paused')
@@ -143,38 +142,12 @@ def hint_visible(mode, seconds_in_mode, spoke_since):
     return seconds_in_mode < HINT_SECONDS_BY_MODE.get(mode, HINT_SECONDS) and not spoke_since
 
 
-def fit_text(measure, text, width):
-    """Recorta `text` con «…» para que `measure(texto)` no pase de `width` (mejor un recorte que texto cortado)."""
-    if not text or width <= 0:
-        return ""
-    if measure(text) <= width:
-        return text
-    cut = text
-    while len(cut) > 1 and measure(cut + "…") > width:
-        cut = cut[:-1]
-    return cut.rstrip() + "…"
-
-
 def main_line(heard, rest, dictating):
     """(texto, entre_comillas) de la línea de arriba: lo oído (amarillo, entre comillas) o el texto de
     reposo (blanco). Dictando nunca se muestra lo dictado: se muestra el reposo."""
     if heard and not dictating:
         return heard, True
     return rest, False
-
-
-def chips_fit(measure, chips, right, limit):
-    """Qué fichas caben entre `limit` y `right` (de derecha a izquierda, sin partir ninguna). Devuelve
-    [(texto, relleno, color, x_izq, x_der)] y la x donde termina el espacio ocupado."""
-    placed, x = [], right
-    for text, filled, color in chips:
-        width = max(CHIP_ALTO, measure(text) + 10)
-        left = x - width
-        if left < limit:
-            break   # dejó de caber: se para de golpe
-        placed.append((text, filled, color, left, x))
-        x = left - CHIP_GAP
-    return placed, x
 
 
 def accent_glyph(kind):
@@ -224,15 +197,23 @@ def _round_rect(canvas, x0, y0, x1, y1, r, **kw):
 class PanelState:
     """Lo que el panel muestra; lo arma XULIA2 (`_panel_state`)."""
 
-    def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None, notice=()):
+    def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None,
+                 listening=(None, 0.0), notice=()):
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
         self.notice = tuple(notice)   # líneas que ocupan la barra de dica mientras duren (la IA pregunta o sugiere)
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
+        # (None | 'hearing' | 'thinking', nivel de la voz 0-1): que se vea que la voz llegó, para no repetir
+        self.voice, level = listening if mode not in ('inactive', 'paused') else (None, 0.0)
+        self.level = round(level * LEVELS) / LEVELS if self.voice == 'hearing' else 0.0
+
+    def fresh(self, now):
+        """¿Aún se muestra lo último? Sin texto, solo si hay que decir que no se entendió."""
+        return (bool(self.heard) or self.verdict == 'refused') and (now - self.heard_time) < LAST_SECONDS
 
     def key(self, now):
-        fresh = bool(self.heard) and (now - self.heard_time) < LAST_SECONDS
+        fresh = self.fresh(now)
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
-                self.verdict if fresh else None, tuple(self.chips), self.notice)
+                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.notice)
 
 
 class _Card:
@@ -282,6 +263,8 @@ class StatusPanel:
         self.window = None          # el panel
         self.hwnd = None
         self._panel = self._hint = None
+        self._taskbar = Taskbar()
+        self._picture = None        # Tk no guarda la imagen: sin esta referencia desaparece
         self._shown = None
         self._mode_since = 0.0
         self._last_mode = None
@@ -294,6 +277,7 @@ class StatusPanel:
         root = self._root_getter()
         if root is None or self._panel is not None:
             return
+        panel_art.load_font()
         self._family = _family()
         self._scale = max(1.0, root.winfo_fpixels('1i') / 96.0)
         self._panel, self._hint = _Card(root), _Card(root)
@@ -329,9 +313,10 @@ class StatusPanel:
             if state.mode != self._last_mode:
                 self._last_mode, self._mode_since = state.mode, now
             show_hint = hint_visible(state.mode, now - self._mode_since, state.heard_time > self._mode_since + 0.5)
-            key = state.key(now) + (show_hint, _work_area())
+            spot = self._place()
+            key = state.key(now) + (show_hint, spot, _work_area())
             if key != self._shown:
-                self._render(state, now, show_hint)
+                self._render(state, now, show_hint, spot)
                 self._shown = key   # después: si el dibujo falla, se repite en la vuelta siguiente
             self._panel.raise_on_top()
             self._hint.raise_on_top()
@@ -341,82 +326,53 @@ class StatusPanel:
             if self._panel is not None:
                 self._panel.win.after(POLL_MS, self._tick)
 
+    def _place(self):
+        """(x, y, ancho) en píxeles de pantalla: en la barra de tareas o, si no cabe, flotando encima."""
+        spot = self._taskbar.place(self._px(ANCHO), self._px(ANCHO_MINIMO), self._px(ALTO), self._px(GAP))
+        if spot:
+            return spot
+        left, _, _, bottom = _work_area()
+        return left + self._px(MARGEN), bottom - self._px(ALTO + 10), self._px(ANCHO)
+
     # --- dibujo ---
-    def _render(self, state, now, show_hint):
+    def _render(self, state, now, show_hint, spot):
         t = texts_for(state.language)
         name, how, leave, rest = t[state.mode]
-        fresh = bool(state.heard) and (now - state.heard_time) < LAST_SECONDS
+        fresh = state.fresh(now)
         heard = state.heard if fresh else ''
         verdict = state.verdict if fresh else None
-        signal = signal_for(state.mode, verdict)
-        left, top, right, bottom = _work_area()
-        x, y = left + self._px(MARGEN), bottom - self._px(ALTO + 10)
-        self._draw_panel(t, state, name, rest, heard, verdict, signal)
-        self._panel.canvas.scale('all', 0, 0, self._scale, self._scale)
-        self._panel.place(x, y, self._px(ANCHO), self._px(ALTO))
+        if fresh and not heard:
+            rest = t['repeat']      # también dictando: ahí perder una frase es perder texto
+        x, y, width = spot
+        image = self._draw_panel(t, state, name, rest, heard, verdict, width)
+        self._picture = tk.PhotoImage(master=self._panel.win, data=panel_art.for_window(image))
+        self._panel.canvas.delete('all')
+        self._panel.canvas.create_image(0, 0, image=self._picture, anchor='nw')
+        self._panel.place(x, y, width, self._px(ALTO))
         lines = list(state.notice) or ([s for s in (how, leave) if s] if show_hint else [])
         if lines:
-            self._draw_hint(lines, x, y, right - left)
+            left, _, right, bottom = _work_area()
+            self._draw_hint(lines, x, min(y, bottom), right - left)
         else:
             self._hint.hide()
 
-    def _draw_panel(self, t, state, name, rest, heard, verdict, signal):
-        c = self._panel.canvas
-        c.delete('all')
-        _round_rect(c, 0, 0, ANCHO - 1, ALTO - 1, RADIO, fill=FONDO,
-                    outline=AMARILLO if signal == 'alert' else LAVANDA, width=2)
-        # micrófono: círculo, cápsula, arco y pie; tachado si está desactivada
-        deactivated = state.mode in ('inactive', 'paused')
-        color = RECHAZO if deactivated else signal_color(signal)
-        mx, my = PAD, (ALTO - MIC) // 2
-        c.create_oval(mx, my, mx + MIC, my + MIC, fill=FONDO, outline=color, width=2)
-        cx, cy = mx + MIC / 2, my + MIC / 2
-        cap_w, cap_h = MIC * 0.23, MIC * 0.34
-        top_y = cy - MIC * 0.29
-        _round_rect(c, cx - cap_w / 2, top_y, cx + cap_w / 2, top_y + cap_h, cap_w / 2, fill=color, outline=color)
-        ra = MIC * 0.21
-        ay = top_y + cap_h - ra * 1.05
-        c.create_arc(cx - ra, ay, cx + ra, ay + ra * 1.8, start=200, extent=140, style='arc', outline=color, width=2)
-        hy = ay + ra * 1.8 * 0.90
-        c.create_line(cx, hy, cx, hy + MIC * 0.11, fill=color, width=2)
-        if deactivated:
-            c.create_line(mx + 6, my + MIC - 6, mx + MIC - 6, my + 6, fill=RECHAZO, width=3)
-        # fichas a la derecha
-        chip_font = self._font(PX_CHIP, True)
-        placed, x_right = chips_fit(self._measure(chip_font), state.chips, ANCHO - PAD, PAD + MIC + GAP + 150)
-        y0 = (ALTO - CHIP_ALTO) // 2
-        for text, filled, chip_color, left, right in placed:
-            if filled:
-                _round_rect(c, left, y0, right, y0 + CHIP_ALTO, 6, fill=chip_color, outline=chip_color)
-                c.create_text((left + right) / 2, y0 + CHIP_ALTO / 2, text=text, fill=FONDO, font=chip_font)
-            else:
-                _round_rect(c, left, y0, right, y0 + CHIP_ALTO, 6, fill=FONDO, outline=chip_color, width=2)
-                c.create_text((left + right) / 2, y0 + CHIP_ALTO / 2, text=text, fill=chip_color, font=chip_font)
-        # texto: línea de arriba y línea de modo / estado
-        x_text = PAD + MIC + GAP
-        width = x_right - x_text - GAP
-        if width < 40:
-            return   # no sobró espacio: mejor nada que basura cortada
-        text, quoted = main_line(heard, rest, state.mode == 'dictation')
-        shown = ("“" + text + "”") if quoted else text
-        main_color = AMARILLO if (quoted and verdict != 'refused') else BLANCO
-        f1 = self._font(PX_HABLA, True)
-        c.create_text(x_text, 3, text=fit_text(self._measure(f1), shown, width), fill=main_color, font=f1, anchor='nw')
-        f2b, f2 = self._font(PX_LINEA2, True), self._font(PX_LINEA2, False)
-        xx = x_text
-        c.create_text(xx, 24, text=name, fill=BLANCO, font=f2b, anchor='nw')
-        xx += self._measure(f2b)(name) + 4
-        c.create_oval(xx, 31, xx + 3, 34, fill=LAVANDA, outline=LAVANDA)
-        xx += 9
-        c.create_oval(xx, 29, xx + 7, 36, fill=signal_color(signal), outline=signal_color(signal))
-        xx += 11
-        if state.mode in ('inactive', 'paused'):
-            status = t[state.mode + '_state']   # desactivada: no está escuchando
-        elif state.mode == 'dictation':
-            status = t['dictating']
+    def _draw_panel(self, t, state, name, rest, heard, verdict, width):
+        signal, asleep = signal_for(state.mode, verdict), state.mode in ('inactive', 'paused')
+        thinking = state.voice == 'thinking'
+        text, quoted = main_line('' if thinking else heard, t['wait'] if thinking else rest, state.mode == 'dictation')
+        if asleep:
+            status = t[state.mode + '_state']
+        elif state.voice:
+            status = t[state.voice]
+        elif verdict:
+            status = t[verdict]
         else:
-            status = t[verdict] if verdict else t['listening']
-        c.create_text(xx, 24, text=fit_text(self._measure(f2), status, x_text + width - xx), fill=BLANCO, font=f2, anchor='nw')
+            status = t['dictating' if state.mode == 'dictation' else 'listening']
+        color = RECHAZO if asleep else ESCUCHANDO if state.voice else signal_color(signal)
+        return panel_art.draw(name, "“" + text + "”" if quoted else text, status, color,
+                              AMARILLO if quoted and verdict not in ('refused', 'failed') else BLANCO,
+                              dot=AMARILLO if thinking else None, chips=state.chips, level=state.level, asleep=asleep,
+                              alert=asleep or signal == 'alert', width=width / self._scale, scale=self._scale)
 
     def _draw_hint(self, lines, panel_x, panel_y, screen_width):
         card = self._hint

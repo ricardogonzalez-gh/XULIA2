@@ -1,22 +1,23 @@
 @echo off
-rem Deja la estacion lista para la IA de XULIA2. Solo hay que abrirlo: no pregunta nada.
-rem Si se descargo este archivo suelto, primero trae el resto del programa.
+rem Prepara la IA de XULIA2 y abre ese XULIA2. Solo hay que abrirlo: no pregunta nada.
+rem Suelto (en Descargas), trae el programa completo a su propia carpeta, o lo actualiza si cambio. No toca ninguna otra.
 setlocal
 set "RAMA=claude/project-thread-1qua2s"
 set "DESTINO=%LOCALAPPDATA%\Xulia2\programa"
 cd /d "%~dp0"
+if exist "preparar.py" goto preparar
 
-if not exist "preparar.py" if not exist "%DESTINO%\piloto_ia\preparar.py" (
-  echo Baixando o XULIA 2 / Descargando XULIA 2...
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $t=Join-Path $env:TEMP 'xulia2_piloto'; Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue; New-Item $t -ItemType Directory | Out-Null; Invoke-WebRequest ('https://github.com/ricardogonzalez-gh/XULIA2/archive/refs/heads/' + $env:RAMA + '.zip') -OutFile (Join-Path $t 'x.zip') -UseBasicParsing; Expand-Archive (Join-Path $t 'x.zip') $t; New-Item (Split-Path $env:DESTINO) -ItemType Directory -Force | Out-Null; Move-Item (Get-ChildItem $t -Directory)[0].FullName $env:DESTINO; Remove-Item $t -Recurse -Force"
-)
-if not exist "preparar.py" cd /d "%DESTINO%\piloto_ia"
+echo Buscando a versao mais nova do XULIA 2 com IA / Buscando la version mas nueva de XULIA 2 con IA...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $r='ricardogonzalez-gh/XULIA2'; $v=(Invoke-RestMethod ('https://api.github.com/repos/' + $r + '/commits/' + $env:RAMA) -UseBasicParsing).sha; $m=Join-Path $env:DESTINO 'versao.txt'; if ((Test-Path $m) -and ((Get-Content $m) -eq $v)) { exit 0 }; Write-Host 'Baixando / Descargando...'; $t=Join-Path $env:TEMP 'xulia2_piloto'; Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue; New-Item $t -ItemType Directory | Out-Null; $z=Join-Path $t 'x.zip'; Invoke-WebRequest ('https://github.com/' + $r + '/archive/' + $v + '.zip') -OutFile $z -UseBasicParsing; Expand-Archive $z $t; robocopy (Get-ChildItem $t -Directory)[0].FullName $env:DESTINO /MIR /XD .venv /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw 'copia incompleta' }; Set-Content $m $v; Remove-Item $t -Recurse -Force; exit 0"
+if errorlevel 1 echo Nao consegui atualizar: sigo com o que ja estava aqui. / No pude actualizar: sigo con lo que ya estaba.
+cd /d "%DESTINO%\piloto_ia" 2>nul
 if not exist "preparar.py" (
   echo Sem internet? Abra de novo mais tarde. / Sin internet? Abrelo de nuevo mas tarde.
   timeout /t 60
   exit /b 1
 )
 
+:preparar
 if not exist ".venv\Scripts\python.exe" (
   py -3.12 -c "import tkinter" >nul 2>nul || winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements
   py -3.12 -m venv .venv 2>nul || "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" -m venv .venv

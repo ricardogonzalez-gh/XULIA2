@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
             if not key.startswith('ia_'):
                 a._command_handlers[key] = lambda m, t, n, key=key: self.ran.append((key, t)) or True
         a.active, a.dictation_mode, a.spell_mode, a._single_shift = True, False, False, False
-        a.grid = mock.Mock(visible=False)
+        a.grid, a._scroller = mock.Mock(visible=False), mock.Mock(direction=None)
         a._pending_repeat = a._panel_last = a._correction_window = a.status_panel = a._ia_confirm = a._ia_notice = None
         a._ia_epoch, a.notify, a._say = 0, mock.Mock(), mock.Mock()
         self.window = 7
@@ -70,7 +70,10 @@ class Data(Base):
             a = self.assistant(language)
             for c in leer_json('comandos.json'):
                 value = {'button': 'Guardar'}.get(c['clave'], '3') if c.get('valor') else ''
-                self.assertIsNotNone(a._ia_match(c['clave'], value), (language, c['clave'], a.ia.frase(c['clave'], value)))
+                phrase = a.ia.frase(c['clave'], value)
+                self.assertIsNotNone(a._ia_match(c['clave'], value), (language, c['clave'], phrase))
+                # es lo que se le enseña a la persona: dicha por ella tiene que hacer lo mismo
+                self.assertIn(a._get_recognized_command(phrase), (c['clave'], 'click_button' if c['clave'] == 'button' else None), (language, phrase))
                 self.assertNotIn('(', a.ia.accion(c['clave'], value))
 
     def test_both_languages_have_every_text(self):
@@ -101,8 +104,8 @@ class Off(Base):
         a = self.assistant()
         a._handle_command('deixa essa janela bem grande')
         self.assertEqual((self.asked, self.ran, a._panel_last[2]), ([], [], 'refused'))
-        a._handle_command('minha calculadora quebrou')   # como siempre: la regla casa dentro de la frase
-        self.assertEqual(self.ran[0][0], 'ejecutar_calculadora')
+        a._handle_command('abrir calculadora')
+        self.assertEqual((self.asked, self.ran[0][0]), ([], 'ejecutar_calculadora'))
 
     def test_a_broken_config_is_off(self):
         with open(os.path.join(self.folder, 'ia.json'), 'w') as f:
@@ -112,8 +115,8 @@ class Off(Base):
     def test_a_model_that_is_not_ready_is_off(self):
         a = self.assistant(mode='ejecutar')
         a.ia.lista = False
-        a._handle_command('abrir calculadora por favor')
-        self.assertEqual((self.asked, self.ran[0][0]), ([], 'ejecutar_calculadora'))
+        a._handle_command('deixa essa janela bem grande')
+        self.assertEqual((self.asked, self.ran, a._panel_last[2]), ([], [], 'refused'))
 
 
 class Suggest(Base):
@@ -128,7 +131,7 @@ class Suggest(Base):
 
     def test_the_rules_still_rule(self):
         a = self.assistant(mode='sugerir')
-        a._handle_command('por favor abrir calculadora')
+        a._handle_command('abrir calculadora')
         self.assertEqual((self.asked, len(self.ran)), ([], 1))
 
     def test_without_the_voice_test_run_is_only_suggest(self):
@@ -215,6 +218,31 @@ class Run(Base):
         self.answer(a, 'ejecutar_notas')
         self.assertEqual([k for k, _ in self.ran], ['maximizar_ventana', 'ejecutar_notas'])
 
+    def test_answering_the_question_google_gets_no_second_guess(self):
+        a = self.assistant(mode='ejecutar')
+        a.button_mode = False
+        self.assertTrue(a._can_be_done_now('final'))
+        a._handle_command('fecha isso')
+        self.answer(a, 'cerrar_ventana')
+        self.assertFalse(a._can_be_done_now('final'))    # otra versión de lo oído no pulsa una tecla en vez del «sim»
+        a._ia_confirm = a._ia_confirm[:3] + (time.time() - 1,)
+        self.assertTrue(a._can_be_done_now('final'))
+
+    def test_the_help_card_stays_until_the_model_finds_a_command(self):
+        a = self.assistant(mode='ejecutar')
+        a.help_sheet = mock.Mock(shown=1)
+        a._handle_command('blá blá')
+        self.answer(a, 'ninguno')
+        a.help_sheet.hide.assert_not_called()
+        a._handle_command('deixa grande')
+        self.answer(a, 'maximizar_ventana')
+        a.help_sheet.hide.assert_called_once()
+        a._handle_command('fecha isso')
+        self.answer(a, 'cerrar_ventana')
+        a._handle_command('cancelar')      # contesta a la pregunta, no a la tarjeta
+        self.assertIsNone(a._ia_confirm)
+        self.assertNotIn('cerrar_ventana', [k for k, _ in self.ran])
+
     def test_no_answer_runs_nothing_and_says_so(self):
         a = self.assistant(mode='ejecutar')
         a._handle_command('fecha isso')
@@ -227,7 +255,7 @@ class Run(Base):
         a._dictate_text = mock.Mock()
         a.dictation_mode = True
         a._handle_command('minha senha é azul')
-        a.dictation_mode, a.spell_mode, a._spell_allowed = False, True, set()
+        a.dictation_mode, a.spell_mode = False, True
         a._handle_command('qualquer coisa')
         self.assertEqual(self.asked, [])
 

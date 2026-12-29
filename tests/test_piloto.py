@@ -49,8 +49,10 @@ def acciones_de_xulia():
             acciones |= {k.value for k in nodo.value.keys if isinstance(k, ast.Constant)}
         elif isinstance(destino, ast.Subscript) and es_tabla(destino.value) and isinstance(destino.slice, ast.Constant):
             acciones.add(destino.slice.value)
+    with open(os.path.join(RAIZ, 'everyday.py'), encoding='utf-8') as f:
+        atajos = next(n.value for n in ast.parse(f.read()).body if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'SHORTCUTS')
     if acciones:
-        return acciones
+        return acciones | set(ast.literal_eval(atajos))
     raise AssertionError("no encuentro _command_handlers en xulia2.py")
 
 
@@ -426,6 +428,7 @@ class Preparar(Privada):
         for paso in ('piloto', 'xulia', 'llama', 'modelo'):
             setattr(p, 'paso_' + paso, lambda avance: None)
         p._dispositivos = lambda: None
+        p._abrir_xulia = lambda: True
         actual = [None]
 
         def placa():
@@ -449,6 +452,67 @@ class Preparar(Privada):
         self.assertIn('60 de 60', textos[-1])
         self.assertEqual([c.args[0] for c in volver.call_args_list], [True, True, False])
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'preparado.json')))
+
+    def test_la_prueba_no_se_repite_si_las_ordenes_son_las_mismas(self):
+        self.preparacion(['bien', 'x'])
+        with mock.patch.object(preparar.Preparacion, '_probar', side_effect=AssertionError):
+            self.assertTrue(self.preparacion(['bien', 'x'])[0])
+        with mock.patch.object(preparar.Preparacion, '_huella_de_ordenes', return_value='otra'), \
+                mock.patch.object(preparar.Preparacion, '_probar', return_value=False) as probar:
+            self.assertFalse(self.preparacion(['bien', 'x'])[0])
+            probar.assert_called_once()
+
+    def test_distingue_su_xulia_de_los_demas(self):
+        propio = os.path.join(RAIZ, 'xulia2.py')
+        casos = [([], (False, [])), ([('XULIA.exe', None)], (False, ['XULIA.exe'])), ([('python.exe', f'python "{propio}"')], (True, [])),
+                 ([('python.exe', r'python D:\otra\xulia2.py'), ('pythonw.exe', 'preparar.py')], (False, ['XULIA 2'])),
+                 ([('python.exe', propio), ('XULIA.exe', '')], (True, ['XULIA.exe']))]
+        for procesos, esperado in casos:
+            self.assertEqual(preparar.separar_xulias(procesos), esperado, procesos)
+
+    def abrir(self, abiertos, lanzar=None, falla=None):
+        abiertos, vistos = list(abiertos), []
+        p = preparar.Preparacion('pt', lambda e, x: vistos.append((e, x)), dormir=lambda s: None)
+        p._lanzar = lanzar or mock.Mock()
+        with mock.patch.object(preparar, 'ejecutar', side_effect=falla), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(preparar, 'xulias_abiertos', side_effect=lambda: abiertos.pop(0)):
+            return p._abrir_xulia(), p, [x for _, x in vistos if x]
+
+    def test_espera_a_que_se_cierre_el_otro_xulia(self):
+        fin, p, textos = self.abrir([(False, ['XULIA.exe'])] * 3 + [(False, [])])
+        self.assertTrue(fin)
+        p._lanzar.assert_called_once()
+        self.assertEqual(len(textos), 2)
+        self.assertIn('XULIA.exe', textos[0])
+        self.assertEqual(comun.cargar_json(os.path.join(self.tmp.name, 'ia.json'), {}), {'modo': 'sugerir'})
+
+    def test_no_abre_dos_veces_ni_cambia_el_modo_elegido(self):
+        comun.guardar_json(os.path.join(self.tmp.name, 'ia.json'), {'modo': 'no'})
+        self.abrir([(False, [])])
+        self.assertEqual(comun.cargar_json(os.path.join(self.tmp.name, 'ia.json'), {}), {'modo': 'no'})
+        fin, p, _ = self.abrir([(True, [])])
+        self.assertTrue(fin)
+        p._lanzar.assert_not_called()
+
+    def test_si_no_puede_abrirse_no_pide_cerrar_el_otro(self):
+        fin, p, textos = self.abrir([], falla=RuntimeError('falta tal cosa'))
+        self.assertFalse(fin)
+        p._lanzar.assert_not_called()
+        self.assertEqual(len(textos), 1)
+        self.assertIn('falta tal cosa', textos[0])
+
+    def test_cuenta_por_que_se_cerro(self):
+        guion = os.path.join(self.tmp.name, 'x.py')
+        for codigo, falla in (('raise ValueError("sin micrófono")', True), ('import time; time.sleep(3)', False)):
+            with open(guion, 'w', encoding='utf-8') as f:
+                f.write(codigo)
+            p = preparar.Preparacion('pt', lambda *_: None)
+            with mock.patch.object(preparar, 'ARRANQUE_XULIA', 2), mock.patch.dict(os.environ, {'PYTHONIOENCODING': 'utf-8'}):
+                if falla:
+                    with self.assertRaisesRegex(RuntimeError, 'sin micrófono'):
+                        p._lanzar(sys.executable, guion)
+                else:
+                    p._lanzar(sys.executable, guion)
 
     def test_cerrar_la_ventana_la_detiene(self):
         fin, _, volver = self.preparacion(['nada'])

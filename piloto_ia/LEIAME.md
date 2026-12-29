@@ -11,17 +11,18 @@ Abra `preparar_estacao.bat`. Ele não pergunta nada e não precisa de clique:
 1. instala o Python, se faltar, e os programas da IA e do XULIA 2;
 2. baixa o motor da IA e o modelo Gemma 12B (cerca de 10 GB no total);
 3. espera o driver da placa de vídeo. **Pode ser aberto antes de instalar o driver:** quando ele entrar, a preparação continua sozinha. Se o Windows reiniciar, ela se abre de novo uma vez;
-4. testa 90 frases em cada língua e mostra o resultado em linguagem simples.
+4. testa 90 frases em cada língua e mostra o resultado em linguagem simples;
+5. abre o XULIA 2 completo, com a IA em modo de sugestão. Se houver outro XULIA aberto, da versão 1.5 ou 2.0, espera que você o feche: dois programas ouvindo ao mesmo tempo fariam tudo em dobro. Ele nunca fecha o outro sozinho.
 
-Se já tiver esse arquivo solto, sem o resto do programa, ele baixa tudo para `%LOCALAPPDATA%\Xulia2\programa`. Ele não instala drivers nem BIOS: só avisa se o Windows aponta algum dispositivo com problema.
+Esse arquivo pode ficar solto, por exemplo em Downloads. Ele guarda o programa em `%LOCALAPPDATA%\Xulia2\programa` e não toca em nenhuma outra pasta do XULIA. Abra o mesmo arquivo sempre que quiser usar o XULIA com IA: ele traz a versão nova, se houver, e aproveita o que já foi baixado e testado. Ele não instala drivers nem BIOS: só avisa se o Windows aponta algum dispositivo com problema.
 
 O Windows pode mostrar um aviso de segurança ao abrir o arquivo ou ao instalar o Python.
 
-Depois, `abrir_xulia.bat` abre o XULIA 2 da estação.
+Sem internet, `abrir_xulia.bat`, dentro da pasta do programa, abre o XULIA 2 direto.
 
 ## Ligar a IA no XULIA 2
 
-Ela vem **desligada**, e assim o XULIA funciona como sempre. Diga ao XULIA:
+No programa ela vem **desligada**, e assim o XULIA funciona como sempre. O `preparar_estacao.bat` liga as sugestões na primeira vez. Para mudar, diga ao XULIA:
 
 | Diga | O que acontece |
 |---|---|

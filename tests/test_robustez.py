@@ -6,8 +6,6 @@ Sin micrófono, sin teclas y sin ventanas: todo lo que toca el equipo está sust
 import contextlib
 import io
 import os
-import random
-import struct
 import sys
 import threading
 import time
@@ -34,11 +32,12 @@ def make_assistant():
     assistant.running = assistant.active = True
     assistant.dictation_mode = assistant.spell_mode = assistant.button_mode = False
     assistant.pending_accent = assistant._pending_repeat = assistant.mouse_direction = assistant.icon = None
+    assistant._scroller = mock.Mock(direction=None)
     assistant.silenced_until = assistant._google_down_until = 0
     assistant._mic_failed = assistant._mouse_held = False
     assistant.mic_index = None
-    assistant.command_queue, assistant._audio_queue = Queue(), Queue()
-    assistant.recognizer = sr.Recognizer()
+    assistant.command_queue, assistant._phrase_queue = Queue(), Queue()
+    assistant._google, assistant._listener = mock.Mock(), mock.Mock()
     assistant.recognition_engine = 'google'
     assistant.vosk_available, assistant.vosk_model = False, None
     assistant.last_phrases = []
@@ -96,7 +95,7 @@ class NoInternet(unittest.TestCase):
             def AcceptWaveform(self, data): return True
             def Result(self): return '{"text": "%s"}' % vosk_text
 
-        with mock.patch.object(assistant.recognizer, 'recognize_google', google, create=True), \
+        with mock.patch.object(assistant._google, 'recognize', google), \
                 mock.patch('vosk.KaldiRecognizer', Kaldi):
             return silent(assistant._recognize_audio, self.AUDIO)
 
@@ -116,8 +115,6 @@ class NoInternet(unittest.TestCase):
         assistant = make_assistant()
         assistant.vosk_available, assistant.vosk_model = True, object()
         self.assertEqual(self.recognize(assistant, mock.Mock(side_effect=TimeoutError())), ('vosk', 'enter'))
-        assistant._tune_recognizer()
-        self.assertTrue(assistant.recognizer.operation_timeout)
 
     def test_not_understood_is_not_a_network_failure(self):
         assistant = make_assistant()
@@ -141,7 +138,7 @@ class Microphone:
 
 
 class MicrophoneFailures(unittest.TestCase):
-    def run_loop(self, assistant, microphones, listen, seconds=0.6):
+    def run_loop(self, assistant, microphones, phrases, seconds=0.6):
         assistant.MIC_RETRY_SECONDS = (0.05,)
         opened = []
 
@@ -150,8 +147,7 @@ class MicrophoneFailures(unittest.TestCase):
             return microphones(len(opened))
 
         assistant._open_microphone = open_microphone
-        assistant.recognizer.adjust_for_ambient_noise = lambda source, duration: None
-        assistant.recognizer.listen = listen
+        assistant._listener.phrases = phrases
         thread = threading.Thread(target=silent, args=(assistant._listen_loop,), daemon=True)
         thread.start()
         time.sleep(seconds)
@@ -160,77 +156,111 @@ class MicrophoneFailures(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         return len(opened)
 
+    @staticmethod
+    def talking(source, keep_going, paused):
+        while keep_going():
+            time.sleep(0.05)
+            yield 'frase'
+
     def test_retries_until_the_microphone_opens(self):
         assistant = make_assistant()
-
-        def listen(source, timeout):
-            time.sleep(0.05)
-            return 'audio'
-
-        opened = self.run_loop(assistant, lambda n: Microphone(opens=n >= 4), listen)
+        opened = self.run_loop(assistant, lambda n: Microphone(opens=n >= 4), self.talking)
         self.assertEqual(opened, 4)
         self.assertEqual(assistant.messages, ['Error de micrófono: se reintenta solo', 'Micrófono recuperado'])
-        self.assertFalse(assistant._audio_queue.empty())
+        self.assertFalse(assistant._phrase_queue.empty())
 
     def test_reopens_when_it_is_unplugged_without_a_busy_loop(self):
         assistant = make_assistant()
         calls = []
 
-        def listen(source, timeout):
+        def unplugged(source, keep_going, paused):
             calls.append(1)
             raise OSError('dispositivo desconectado')
+            yield
 
-        opened = self.run_loop(assistant, lambda n: Microphone(opens=True), listen)
+        opened = self.run_loop(assistant, lambda n: Microphone(opens=True), unplugged)
         self.assertGreater(opened, 1)
         self.assertLess(len(calls), 20)
 
     def test_keeps_listening_while_a_phrase_is_being_recognized(self):
         assistant = make_assistant()
-
-        def listen(source, timeout):
-            time.sleep(0.05)
-            return 'audio'
-
-        def slow(audio, captured_end):
-            time.sleep(0.5)
-
-        assistant._process_audio = slow
+        assistant._process_phrase = lambda phrase: time.sleep(0.5)
         threading.Thread(target=silent, args=(assistant._recognize_loop,), daemon=True).start()
-        self.run_loop(assistant, lambda n: Microphone(opens=True), listen, seconds=0.45)
-        self.assertGreater(assistant._audio_queue.qsize(), 3)
+        self.run_loop(assistant, lambda n: Microphone(opens=True), self.talking, seconds=0.45)
+        self.assertGreater(assistant._phrase_queue.qsize(), 3)
 
     def test_the_pause_does_not_listen(self):
         assistant = make_assistant()
-        assistant.active, assistant.silenced_until = False, time.time() + 60
-        calls = []
-        self.run_loop(assistant, lambda n: Microphone(opens=True), lambda source, timeout: calls.append(1), seconds=0.2)
-        self.assertEqual(calls, [])
+        asked = []
+
+        def phrases(source, keep_going, paused):
+            asked.append(paused())
+            assistant.running = False
+            return iter(())
+
+        for active, until in ((False, time.time() + 60), (False, 0), (True, 0)):
+            assistant.running, assistant.active, assistant.silenced_until = True, active, until
+            silent(self.run_loop, assistant, lambda n: Microphone(opens=True), phrases, 0.1)
+        self.assertEqual(asked, [True, False, False])
 
 
-class ShortWords(unittest.TestCase):
-    """El `listen` real de SpeechRecognition con los umbrales del programa."""
-    RATE = 44100
+class Heard:
+    def __init__(self, result, voice=0.6):
+        self.result, self.voice, self.ended = lambda: result, voice, time.time() - 0.7
 
-    def heard(self, milliseconds):
-        generator = random.Random(3)
 
-        def noise(seconds, volume):
-            return b''.join(struct.pack('<h', max(-32768, min(32767, int(generator.gauss(0, volume)))))
-                            for _ in range(int(seconds * self.RATE)))
+class PhraseHeard(unittest.TestCase):
+    """Lo que se oyó llega al comando o se dice que no se entendió: nada se pierde en silencio."""
+    def setUp(self):
+        self.who = make_assistant()
+        self.who._panel_last = None
+        self.who._correction_window = None
 
-        class Source(sr.AudioSource):
-            CHUNK, SAMPLE_RATE, SAMPLE_WIDTH = 1024, self.RATE, 2
-            stream = io.BytesIO(noise(0.5, 40) + noise(milliseconds / 1000, 3000) + noise(1.5, 40))
+    def process(self, phrase):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.who._process_phrase(phrase)
+        return out.getvalue()
 
-        assistant = make_assistant()
-        assistant._tune_recognizer()
-        source = Source.__new__(Source)
-        assistant.recognizer.listen(source)
-        return bool(source.stream.read(1))   # queda audio sin leer: la frase se entregó
+    def test_understood(self):
+        phrase = Heard(('google', 'copiar'))
+        self.assertIn('entendida', self.process(phrase))
+        self.assertEqual(self.who.command_queue.get_nowait(), ('copiar', phrase.ended))
 
-    def test_a_short_word_is_heard_and_a_click_is_not(self):
-        self.assertTrue(self.heard(300))
-        self.assertFalse(self.heard(60))
+    def test_not_understood_is_shown_also_while_dictating(self):
+        for self.who.dictation_mode in (False, True):
+            self.who._panel_last = None
+            self.assertIn('SIN TEXTO', self.process(Heard(('google', ''))))
+            self.assertEqual(self.who._panel_last[1:], ('', 'refused'))
+            self.assertTrue(self.who.command_queue.empty())
+
+    def test_a_noise_or_the_own_voice_says_nothing(self):
+        self.process(Heard(('google', ''), voice=0.2))
+        self.process(Heard(None))
+        self.assertIsNone(self.who._panel_last)
+
+    def test_the_diary_never_has_the_words(self):
+        self.who.dictation_mode = True
+        self.assertNotIn('privado', self.process(Heard(('google', 'texto muy privado'))))
+
+    def test_asleep_only_activate_goes_through(self):
+        self.who.active = False
+        self.process(Heard(('google', 'hay que activar el sistema')))
+        self.process(Heard(('google', 'activar')))
+        self.assertEqual(self.who.command_queue.get_nowait()[0], 'activar')
+        self.assertTrue(self.who.command_queue.empty())
+
+    def test_when_a_phrase_is_complete(self):
+        complete = lambda text: self.who._phrase_is_complete(('google', text))
+        self.assertTrue(complete('copiar'))
+        self.assertFalse(complete('mostrar'))
+        self.assertFalse(complete('tres'))
+        self.assertFalse(complete('') or self.who._phrase_is_complete(None))
+        self.who.button_mode = True
+        self.assertTrue(complete('tres') and complete('12') and complete('cancelar'))
+        self.who.button_mode, self.who.grid.visible = False, True
+        self.assertTrue(complete('casilla 120') and complete('posición 7') and complete('cancelar'))
+        self.assertFalse(complete('casilla'))
 
 
 class ReleaseInputs(unittest.TestCase):
@@ -260,7 +290,7 @@ class Dictation(unittest.TestCase):
 
     def delete_last(self, foreground):
         assistant = make_assistant()
-        assistant.last_phrases = [{'text': 'hola', 'hwnd': 111, 'title': ''}]
+        assistant.last_phrases = [{'text': ' hola', 'hwnd': 111, 'before': 'Y'}]
         user32 = mock.Mock()
         user32.GetForegroundWindow.return_value = foreground
         with mock.patch.object(xulia2.ctypes, 'windll', mock.Mock(user32=user32)), \

@@ -1,10 +1,11 @@
 """Deja la estación lista para la IA de XULIA2, sin preguntas ni clics. Se abre con preparar_estacao.bat.
 
 Instala lo que falta, descarga el modelo, espera a que la placa de vídeo tenga su controlador, hace la primera prueba y
-cuenta el resultado. Se puede abrir ANTES de instalar los controladores: descarga todo y se queda esperando; si hay
+cuenta el resultado y abre este XULIA2 con las sugerencias de la IA encendidas. Se puede abrir ANTES de instalar los controladores: descarga todo y se queda esperando; si hay
 que reiniciar Windows, vuelve a abrirse sola una vez. Lo ya hecho no se repite.
 
-No instala controladores ni BIOS, y no enciende la IA en XULIA2.
+No instala controladores ni BIOS. No cierra ningún XULIA: si hay otro abierto, espera a que la persona lo cierre, porque
+dos programas oyendo a la vez harían cada cosa dos veces.
 """
 import argparse
 import hashlib
@@ -22,20 +23,23 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from comun import AQUI, IDIOMAS, RAIZ, carpeta_privada, guardar_json, leer_json, utf8_en_consola
+from comun import AQUI, IDIOMAS, RAIZ, cargar_json, carpeta_privada, guardar_json, leer_json, utf8_en_consola
 
 MODELO = 'gemma-4-12b'
 LLAMA = 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest'
 INTENTOS = 5
 ESPERA_REINTENTO = 60
 ESPERA_CONTROLADOR = 20
+ESPERA_XULIA = 3          # s entre miradas a si el otro XULIA ya se cerró
+ARRANQUE_XULIA = 25       # s: si sigue abierto después, arrancó bien
+DESPEDIDA = 90            # s que se queda la ventana al terminar
 BAT = os.path.join(AQUI, 'preparar_estacao.bat')
 
 TEXTOS = {
     'pt': {
         'titulo': "Preparando a estação", 'bien': "✓", 'ahora': "…", 'mal': "✗",
         'disco': "Espaço no disco", 'piloto': "Programas da IA", 'xulia': "Programas do XULIA 2", 'llama': "Motor da IA",
-        'modelo': "Modelo Gemma 12B (7 GB)", 'placa': "Driver da placa de vídeo", 'prueba': "Primeiro teste",
+        'modelo': "Modelo Gemma 12B (7 GB)", 'placa': "Driver da placa de vídeo", 'prueba': "Primeiro teste", 'abrir': "XULIA 2 com a IA",
         'libres': "{n:.0f} GB livres", 'poco_disco': "Só {n:.0f} GB livres; são necessários 25 GB. Libere espaço e abra de novo.",
         'reintento': "Falhou ({error}). Tento de novo em 1 minuto.",
         'fallo': "Não consegui: {error}\nVerifique a internet e abra o programa de novo. O que já foi feito não se perde.",
@@ -49,12 +53,17 @@ TEXTOS = {
         'lenta': "A IA respondeu em {s} s, acima da meta de 1,5 s. Mande este resultado no projeto.",
         'aciertos': "{idioma}: {bien} de {pedidos} pedidos certos, {disparos} de {conversaciones} conversas dispararam ação.",
         'pt': "Português", 'es': "Espanhol", 'errores': "O teste não terminou: {error}",
-        'final': "Pronto. Estas frases são só exemplos.\nPróximo passo: feche o XULIA e abra gravar.bat, para testar com a sua voz.",
+        'cierra': "Tudo pronto. Feche o XULIA que está aberto ({nombres}), e eu abro sozinho este, com a IA.\n"
+                  "Dois XULIAs ouvindo ao mesmo tempo fariam tudo em dobro. Para desistir, feche esta janela.",
+        'abierto': "XULIA 2 aberto com a IA em modo de sugestão: ela mostra o que faria, sem fazer.\nQuando ele avisar "
+                   "«IA pronta», fale do seu jeito, por exemplo: «deixa essa janela bem grande».\n"
+                   "Para sair, diga «sair de xulia». Esta janela se fecha sozinha.",
+        'no_abre': "O XULIA 2 com a IA não abriu: {error}\nAbra de novo o XULIA que você usa.",
     },
     'es': {
         'titulo': "Preparando la estación", 'bien': "✓", 'ahora': "…", 'mal': "✗",
         'disco': "Espacio en el disco", 'piloto': "Programas de la IA", 'xulia': "Programas de XULIA 2", 'llama': "Motor de la IA",
-        'modelo': "Modelo Gemma 12B (7 GB)", 'placa': "Controlador de la placa de vídeo", 'prueba': "Primera prueba",
+        'modelo': "Modelo Gemma 12B (7 GB)", 'placa': "Controlador de la placa de vídeo", 'prueba': "Primera prueba", 'abrir': "XULIA 2 con la IA",
         'libres': "{n:.0f} GB libres", 'poco_disco': "Solo {n:.0f} GB libres; hacen falta 25 GB. Libera espacio y ábreme de nuevo.",
         'reintento': "Falló ({error}). Lo intento de nuevo en 1 minuto.",
         'fallo': "No pude: {error}\nRevisa internet y abre el programa otra vez. Lo que ya está hecho no se pierde.",
@@ -68,10 +77,15 @@ TEXTOS = {
         'lenta': "La IA respondió en {s} s, por encima de la meta de 1,5 s. Envía este resultado al proyecto.",
         'aciertos': "{idioma}: {bien} de {pedidos} pedidos bien, {disparos} de {conversaciones} conversaciones dispararon una acción.",
         'pt': "Portugués", 'es': "Español", 'errores': "La prueba no terminó: {error}",
-        'final': "Listo. Estas frases son solo ejemplos.\nSiguiente paso: cierra XULIA y abre grabar.bat, para probar con tu voz.",
+        'cierra': "Todo listo. Cierra el XULIA que está abierto ({nombres}) y yo abro solo este, con la IA.\n"
+                  "Dos XULIA oyendo a la vez lo harían todo dos veces. Para dejarlo, cierra esta ventana.",
+        'abierto': "XULIA 2 abierto con la IA en modo de sugerencia: muestra lo que haría, sin hacerlo.\nCuando avise "
+                   "«IA lista», habla a tu manera, por ejemplo: «pon esta ventana bien grande».\n"
+                   "Para salir, di «salir de xulia». Esta ventana se cierra sola.",
+        'no_abre': "El XULIA 2 con la IA no se abrió: {error}\nAbre otra vez el XULIA que usas.",
     },
 }
-PASOS = ('disco', 'piloto', 'xulia', 'llama', 'modelo', 'placa', 'prueba')
+PASOS = ('disco', 'piloto', 'xulia', 'llama', 'modelo', 'placa', 'prueba', 'abrir')
 
 
 def idioma_de_windows():
@@ -188,6 +202,40 @@ def volver_al_reiniciar(activar):
                 pass
 
 
+# --- el XULIA2 de esta carpeta ----------------------------------------------------------------------
+
+def python_de_xulia():
+    return os.path.join(RAIZ, '.venv', 'Scripts' if os.name == 'nt' else 'bin', 'python' + ('.exe' if os.name == 'nt' else ''))
+
+
+def separar_xulias(procesos):
+    """(¿está abierto el de esta carpeta?, nombres de los demás), de [(nombre, línea de órdenes)]."""
+    este, otros = False, set()
+    propio = os.path.join(RAIZ, 'xulia2.py').lower()
+    for nombre, orden in procesos:
+        orden = (orden or '').lower()
+        if propio in orden:
+            este = True
+        elif nombre.lower().startswith('xulia'):
+            otros.add(nombre)
+        elif nombre.lower().startswith('py') and 'xulia2.py' in orden:
+            otros.add('XULIA 2')
+    return este, sorted(otros)
+
+
+def xulias_abiertos():
+    if os.name != 'nt':
+        return False, []
+    try:
+        salida = ejecutar(['powershell', '-NoProfile', '-Command',
+                           '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object '
+                           "{ $_.Name -match '^(xulia|py)' } | ForEach-Object { $_.Name + '|' + $_.CommandLine }"], timeout=60)
+        return separar_xulias(linea.partition('|')[::2] for linea in salida.splitlines() if linea.strip())
+    except Exception as exc:   # sin poder mirar se sigue: el aviso de cerrar el otro también está en la guía
+        print('procesos:', exc)
+        return False, []
+
+
 class Preparacion:
     """Los pasos, sin saber nada de la ventana. mostrar(estados, texto): estados = {paso: (señal, detalle)}"""
 
@@ -195,6 +243,7 @@ class Preparacion:
         self.t, self._mostrar, self.sigue, self.dormir = TEXTOS[idioma], mostrar, sigue, dormir
         self.estados = {p: ('', '') for p in PASOS}
         self.avisos = []
+        self.resultado = ''      # lo que dio la prueba, para que siga a la vista
 
     def anotar(self, paso, senal, detalle='', texto=None):
         self.estados[paso] = (senal, detalle)
@@ -215,7 +264,7 @@ class Preparacion:
         if not self._esperar_placa():
             return False
         volver_al_reiniciar(False)
-        return self._probar()
+        return (self._ya_probado() or self._probar()) and self._abrir_xulia()
 
     def _con_reintentos(self, paso, hacer):
         for intento in range(INTENTOS):
@@ -256,7 +305,7 @@ class Preparacion:
     def paso_xulia(self, avance):
         """El entorno propio de XULIA2 (.venv en la raíz). Uno que ya exista y no sea nuestro no se toca."""
         entorno = os.path.join(RAIZ, '.venv')
-        python = os.path.join(entorno, 'Scripts' if os.name == 'nt' else 'bin', 'python' + ('.exe' if os.name == 'nt' else ''))
+        python = python_de_xulia()
         marca = os.path.join(entorno, 'xulia_instalado')
         empezado = os.path.join(entorno, 'xulia_a_medias')
         if os.path.exists(python) and not os.path.exists(marca) and not os.path.exists(empezado):
@@ -331,6 +380,75 @@ class Preparacion:
             self.dormir(ESPERA_CONTROLADOR)
         return False
 
+    @staticmethod
+    def _huella_de_ordenes():
+        """La prueba vale mientras no cambie lo que se le pregunta al modelo."""
+        suma = hashlib.sha256()
+        for nombre in ('comandos.json', 'decidir.py'):
+            with open(os.path.join(AQUI, nombre), 'rb') as f:
+                suma.update(f.read())
+        return suma.hexdigest()
+
+    def _ya_probado(self):
+        hecho = cargar_json(os.path.join(carpeta_privada(), 'preparado.json'), {})
+        if hecho.get('ordenes') != self._huella_de_ordenes():
+            return False
+        self.anotar('prueba', 'bien', hecho['fecha'], '')
+        return True
+
+    def _abrir_xulia(self):
+        """Abre el XULIA2 de esta carpeta cuando ningún otro escucha. La primera vez, con las sugerencias encendidas."""
+        python, guion = python_de_xulia(), os.path.join(RAIZ, 'xulia2.py')
+        self.anotar('abrir', 'ahora')
+        try:
+            # antes de pedirle a nadie que cierre su XULIA: ¿este se puede abrir?
+            ejecutar([python, '-c', 'import xulia2'], cwd=RAIZ, timeout=120)
+            avisado = None
+            while True:
+                if not self.sigue():
+                    return False
+                este, otros = xulias_abiertos()
+                if este:
+                    break
+                if not otros:
+                    self._encender_sugerencias()
+                    self._lanzar(python, guion)
+                    break
+                if otros != avisado:
+                    avisado = otros
+                    self.anotar('abrir', 'ahora', '', self._con_resultado(self.t['cierra'].format(nombres=', '.join(otros))))
+                self.dormir(ESPERA_XULIA)
+        except Exception as exc:
+            print('abrir:', exc)
+            self.anotar('abrir', 'mal', '', self.t['no_abre'].format(error=str(exc)[:300]))
+            return False
+        self.anotar('abrir', 'bien', '', self._con_resultado(self.t['abierto']))
+        return True
+
+    def _con_resultado(self, texto):
+        return '\n\n'.join(x for x in (self.resultado, texto) if x)
+
+    @staticmethod
+    def _encender_sugerencias():
+        """Solo si nadie eligió ya un modo: después manda lo que la persona diga por voz."""
+        ruta = os.path.join(carpeta_privada(), 'ia.json')
+        if not os.path.exists(ruta):
+            guardar_json(ruta, {'modo': 'sugerir'})
+
+    def _lanzar(self, python, guion):
+        """RuntimeError si se cierra enseguida. A la carpeta privada van solo los errores, nunca lo que se dice."""
+        registro = os.path.join(carpeta_privada('registros'), 'xulia_error.txt')
+        with open(registro, 'w', encoding='utf-8') as errores:
+            proceso = subprocess.Popen([python, guion], cwd=RAIZ, stderr=errores,
+                                       creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
+        fin = time.time() + ARRANQUE_XULIA
+        while time.time() < fin and self.sigue():
+            if proceso.poll() is not None:
+                with open(registro, encoding='utf-8', errors='replace') as f:
+                    lineas = [l.strip() for l in f if l.strip()]
+                raise RuntimeError(lineas[-1] if lineas else registro)
+            self.dormir(1)
+
     def _probar(self):
         import comparar
         self.anotar('prueba', 'ahora', '', self.t['probando'])
@@ -342,7 +460,9 @@ class Preparacion:
             self.anotar('prueba', 'mal', '', self.t['errores'].format(error=exc))
             return False
         texto = self.contar(resultados)
-        guardar_json(os.path.join(carpeta_privada(), 'preparado.json'), {'fecha': time.strftime('%Y-%m-%d %H:%M'), 'informe': ruta})
+        guardar_json(os.path.join(carpeta_privada(), 'preparado.json'),
+                     {'fecha': time.strftime('%Y-%m-%d %H:%M'), 'informe': ruta, 'ordenes': self._huella_de_ordenes()})
+        self.resultado = texto
         self.anotar('prueba', 'bien', '', texto)
         return True
 
@@ -350,7 +470,7 @@ class Preparacion:
         lento = max(r['resumen']['mediana'] for r in resultados)
         lineas = [self.t['rapida' if lento <= 1.5 else 'lenta'].format(s=f'{lento:.1f}'.replace('.', ','))]
         lineas += [self.t['aciertos'].format(**{**r['resumen'], 'idioma': self.t[r['idioma']]}) for r in resultados]
-        return '\n'.join(lineas + self.avisos + ['', self.t['final']])
+        return '\n'.join(lineas + self.avisos)
 
 
 def ventana(idioma):
@@ -359,7 +479,7 @@ def ventana(idioma):
     raiz = tk.Tk()
     raiz.title('XULIA2 - ' + t['titulo'])
     raiz.configure(bg='#101418')
-    raiz.geometry('1000x680')
+    raiz.geometry('1000x760')
     tk.Label(raiz, text=t['titulo'], bg='#101418', fg='#ffffff', font=('Segoe UI', 28)).pack(pady=(24, 12))
     caja = tk.Frame(raiz, bg='#101418')
     caja.pack()
@@ -373,7 +493,7 @@ def ventana(idioma):
         nombre.configure(text=t[paso])
     abajo = tk.Label(raiz, bg='#101418', fg='#ffd866', font=('Segoe UI', 18), wraplength=920, justify='center')
     abajo.pack(expand=True, pady=12)
-    cola, cerrado = queue.Queue(), threading.Event()
+    cola, cerrado, terminado = queue.Queue(), threading.Event(), threading.Event()
     colores = {'bien': '#7ee081', 'ahora': '#ffd866', 'mal': '#ff7b72'}
 
     def refrescar():
@@ -388,7 +508,9 @@ def ventana(idioma):
                     abajo.configure(text=texto)
         except queue.Empty:
             pass
-        if not cerrado.is_set():
+        if terminado.is_set():
+            raiz.destroy()
+        elif not cerrado.is_set():
             raiz.after(150, refrescar)
 
     def dormir(segundos):
@@ -396,7 +518,9 @@ def ventana(idioma):
 
     def trabajar():
         try:
-            Preparacion(idioma, lambda e, x: cola.put((e, x)), lambda: not cerrado.is_set(), dormir).recorrer()
+            if Preparacion(idioma, lambda e, x: cola.put((e, x)), lambda: not cerrado.is_set(), dormir).recorrer():
+                dormir(DESPEDIDA)
+                terminado.set()
         except Exception as exc:
             import traceback
             traceback.print_exc()
