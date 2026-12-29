@@ -1112,6 +1112,7 @@ class NumberedButtons:
 
     def _complete(self, hwnd, shown, generation, after_click):
         waiting = after_click and self.page_loading
+        gone = [False] * len(shown.targets)   # vacantes de `shown`; self.vacant puede ser ya de otra numeración
         seen, resting, total = (hwnd, window_title(hwnd)), False, 0
         started = page_since = changed = time.time()
         same = failed = redraws = 0
@@ -1159,11 +1160,11 @@ class NumberedButtons:
                         continue
                     vacant = [False] * len(result.targets)
                     if front == hwnd:
-                        result, vacant = with_stable_numbers(shown, self.vacant, result)
+                        result, vacant = with_stable_numbers(shown, gone, result)
                     drawn = self._draw(front, result, vacant, replacing=generation)
                     if drawn is None:
                         return
-                    hwnd, shown, generation = front, result, drawn
+                    hwnd, shown, gone, generation = front, result, vacant, drawn
                     redraws, total, changed = redraws + 1, total + 1, time.time()
                     continue
             resting = True
