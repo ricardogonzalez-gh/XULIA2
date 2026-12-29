@@ -48,7 +48,7 @@ POLL_MS = 300
 # modo -> (nombre, cómo actuar, cómo salir, reposo)
 TEXTS = {
     'es': {
-        'command': ("COMANDO", "«mostrar comandos»: todo lo que puedes decir · «modo dictado» para escribir", "«mostrar botones» o «mostrar rejilla» para usar el ratón", "di un comando"),
+        'command': ("COMANDO", "«mostrar comandos»: todo lo que puedes decir", "«modo dictado» para escribir · «mostrar botones» o «mostrar rejilla» para hacer clic", "di un comando"),
         'dictation': ("DICTADO", "Lo que digas se escribe en la ventana activa",
                       "«salir del modo dictado» para volver a los comandos", "dictando…"),
         'spell': ("DELETREAR", "Di una letra: «alicante» a, «bilbao» b, «roma» r…",
@@ -64,7 +64,7 @@ TEXTS = {
         'inactive_state': "desactivada", 'paused_state': "en pausa",
     },
     'pt': {
-        'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer · «modo ditado» para escrever", "«mostrar botões» ou «mostrar grade» para usar o mouse", "diga um comando"),
+        'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer", "«modo ditado» para escrever · «mostrar botões» ou «grade» para clicar", "diga um comando"),
         'dictation': ("DITADO", "O que você disser é escrito na janela ativa",
                       "«sair do ditado» para voltar aos comandos", "ditando…"),
         'spell': ("SOLETRAR", "Diga uma letra: «alfa» a, «bravo» b, «romeu» r…",
