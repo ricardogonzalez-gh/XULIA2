@@ -7,6 +7,7 @@
 # en lo que cambia de modo o borra texto, para que una conversación o un dictado no lo dispare.
 # Formato: clave=expresion_regular, en orden: gana la primera que coincide.
 
+# Algunas palabras están como las escribe a veces Google: "ava" por "aba", "centro abaixo" por "seta abaixo"
 # Órdenes de todos los días, con los nombres de la versión 1.5 (ver everyday.py y text_editing.py)
 cancelar=^\s*(?:cancelar)\s*$
 deshacer=^\s*(?:desfazer)\s*$
@@ -14,9 +15,9 @@ rehacer=^\s*(?:refazer)\s*$
 seleccionar_todo=^\s*(?:selec?cionar\s+tudo)\s*$
 guardar=^\s*(?:salvar\s+(?:o\s+)?arquivo)\s*$
 buscar_texto=^\s*(?:localizar\s+(?:o\s+)?texto)\s*$
-nueva_solapa=^\s*(?:nova\s+aba)\s*$
-cerrar_solapa=^\s*(?:fechar\s+(?:a\s+)?aba)\s*$
-reabrir_solapa=^\s*(?:reabrir\s+(?:a\s+)?aba)\s*$
+nueva_solapa=^\s*(?:nova\s+(?:aba|t?ava))\s*$
+cerrar_solapa=^\s*(?:fechar\s+(?:a\s+)?(?:aba|t?ava))\s*$
+reabrir_solapa=^\s*(?:reabrir\s+(?:a\s+)?(?:aba|t?ava))\s*$
 actualizar_pagina=^\s*(?:atualizar\s+(?:a\s+)?p[áa]gina)\s*$
 navegar_atras=^\s*(?:navegar\s+(?:para\s+)?a?tr[áa]s)\s*$
 navegar_adelante=^\s*(?:navegar\s+(?:adiante|para\s+(?:a\s+)?(?:frente|diante)))\s*$
@@ -43,11 +44,11 @@ suprimir_varios=^\s*(?:suprimir\s+(?P<count>\d{1,2}|uma?|dois|duas|tr[êe]s|quat
 borrar_parrafo=^\s*(?:apagar\s+(?:o\s+)?par[áa]grafo)\s*$
 suprimir_parrafo=^\s*(?:suprimir\s+(?:o\s+)?par[áa]grafo)\s*$
 suprimir_linea=^\s*(?:suprimir\s+(?:a\s+)?linha)\s*$
-salir_xulia=^\s*(?:sair\s+d[aeo]\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia))\s*$
+salir_xulia=^\s*(?:sair\s+d[aeo]\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian))\s*$
 
 dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b
 dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$
-grid_show=\b(mostrar grade|abrir grade|mostrar grelha)\b|^\s*(?:grade)\s*$
+grid_show=\b(mostrar grade|mostrar gr[áa]tis|abrir grade|mostrar grelha)\b|^\s*(?:grade)\s*$
 grid_hide=\b(ocultar grade|fechar grade|ocultar grelha)\b
 buttons_show=(?:\b(?:mostrar bot[oõ]es|exibir bot[oõ]es|buttons show|show buttons)\b|^\s*bot[oõ]es\s*$)
 hide_help=^\s*(?:ocultar|fechar)(?: a)? ajuda\s*$
@@ -73,8 +74,8 @@ button=\b(?:bot[aã]o|bot[oõ]es|button)\s+(.+)
 menu=\b(?:op[cç][aã]o menu)\s+(.+)
 spell_prefix=tecla|teclado
 command_prefix=comando|instrução|instrucao
-enter=\b(enter|intro|entrar)\b|^\s*(?:confirmar|inter)\s*$
-tab=\b(tabulador|tab)\b
+enter=\b(enter|intro|entrar)\b|^\s*(?:confirmar|inter|ender)\s*$
+tab=\b(tabulador|tab|tabi|tablet)\b
 escape=\b(escape|esc)\b
 menu_contexto=^\s*(?:abrir\s+)?(?:o\s+)?menu\s+(?:d[eo]\s+contexto|contextual)\s*$
 borrarpalabra=\bapagar\s+palavra(?!\s+(?:anterior|seguinte|pr[óo]xima))\b
@@ -89,9 +90,9 @@ page_next=\b(p[áa]gina seguinte|pr[óo]xima p[áa]gina|avan[cç]ar p[áa]gina|d
 page_prev=\b(p[áa]gina anterior|retroceder p[áa]gina|voltar p[áa]gina|subir (?:p[áa]gina|tela))\b
 first_page=\b(primeira\s+p[áa]gina|ir\s+para\s+o\s+(?:come[cç]o|in[ií]cio))\b
 last_page=\b([úu]ltima\s+p[áa]gina|ir\s+para\s+o\s+(?:fim|final))\b
-next_tab=\b(?:(?:aba|guia)\s+seguinte|pr[óo]xima\s+(?:aba|guia))\b
-prev_tab=\b(?:aba|guia)\s+anterior\b
-solapa_numero=\b(?:aba|guia)\s*(\d{1,2}|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|dezanove|vinte(?:\s+e\s+(?:um|dois|três|tres|quatro|cinco|seis|sete|oito|nove))?|trinta)\b
+next_tab=\b(?:(?:aba|guia|t?ava|água)\s+seguinte|pr[óo]xima\s+(?:aba|guia|t?ava|água))\b
+prev_tab=\b(?:aba|guia|t?ava|água|tabela)\s+anterior\b
+solapa_numero=\b(?:aba|guia|t?ava)\s*(\d{1,2}|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|dezanove|vinte(?:\s+e\s+(?:um|dois|três|tres|quatro|cinco|seis|sete|oito|nove))?|trinta)\b
 next_word=\b(palavra seguinte|pr[óo]xima palavra)\b
 prev_word=\b(palavra anterior)\b
 seleccionar_palabra=\bselec?cionar\s*palavra\b
@@ -188,10 +189,10 @@ alternativo=\b(pressionar menu|alternativo|pressionar\s*alt|segurar\s*alt)\b
 
 # Selection hold/release (Shift)
 pulsar_seleccion=\b(pressionar sele[cç][ãa]o|come[cç]ar sele[cç][ãa]o|segurar\s*sele[cç][ãa]o|pressionar\s*shift|segurar\s*shift)\b|^\s*(?:sele[çc][ãa]o)\s*$
-levantar_seleccion=\b(levantar sele[cç][ãa]o|terminar sele[cç][ãa]o|soltar\s*sele[cç][ãa]o|liberar\s*sele[cç][ãa]o|soltar\s*shift|levantar\s*shift)\b|^\s*(?:parar\s+sele[çc][ãa]o)\s*$
+levantar_seleccion=\b(levantar sele[cç][ãa]o|terminar sele[cç][ãa]o|soltar\s*sele[cç][ãa]o|liberar\s*sele[cç][ãa]o|soltar\s*shift|levantar\s*shift)\b|^\s*(?:parar?\s+(?:a\s+)?sele[çc][ãa]o)\s*$
 
-activate=^\s*(?:ativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+(?:ativar|acordar))\s*$
-deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+dormir)\s*$
+activate=^\s*(?:ativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+(?:ativar|acordar))\s*$
+deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+dormir)\s*$
 pause=^\s*(?:pausar|silenciar|desativar temporariamente)\s*$
 
 # Spelling mode activation
@@ -305,10 +306,10 @@ teclaespacio=\btecla\s*(?:espacio|espaço)\b|^\s*espaço\s*$
 
 office_tab=\b(in[ií]cio|inserir|design|desenhar|layout|refer[êe]ncias|correspond[êe]ncias|revis[ãa]o|revisar|arquivo|dados|f[óo]rmulas?|exibir|exibi[çc][ãa]o|visualizar)\b
 
-cursor_up=\b(acima|cursor\s+acima|seta\s+(?:para\s+)?(?:cima|acima))\b
-cursor_down=\b(abaixo|cursor\s+abaixo|seta\s+(?:para\s+)?(?:baixo|abaixo))\b
-cursor_left=\b(esquerda|cursor\s+esquerda|seta\s+(?:para\s+a\s+)?esquerda)\b
-cursor_right=\b(direita|cursor\s+direita|seta\s+(?:para\s+a\s+)?direita)\b
+cursor_up=\b(acima|cursor\s+acima|(?:seta|centro|celta|senta|salta|site)\s+(?:para\s+)?(?:cima|acima))\b
+cursor_down=\b(abaixo|cursor\s+abaixo|(?:seta|centro|celta|senta|salta|site)\s+(?:para\s+)?(?:baixo|abaixo))\b
+cursor_left=\b(esquerda|cursor\s+esquerda|(?:seta|centro|celta|senta|salta|site)\s+(?:para\s+a\s+)?esquerda)\b
+cursor_right=\b(direita|cursor\s+direita|(?:seta|centro|celta|senta|salta|site)\s+(?:para\s+a\s+)?direita)\b
 
 tecla_numero=(?:\btecla|^\s*n[úu]mero)\s*(\d{1,2}|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|dezanove|vinte(?:\s+e\s+(?:um|dois|três|tres|quatro|cinco|seis|sete|oito|nove))?|trinta)\b
 

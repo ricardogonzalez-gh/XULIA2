@@ -201,9 +201,35 @@ class Spoken(unittest.TestCase):
                             ("sinal circunflexo", "angulo"), ("acento circunflexo", "circunflejo"), ("sinal e comercial", "ampersan")):
             self.assertEqual(who._get_recognized_command(phrase), key, phrase)
 
+    def test_what_google_writes_wrong(self):
+        who = assistant()
+        for phrase, key in (("nova ava", "nueva_solapa"), ("fechar a aba", "cerrar_solapa"), ("ava 3", "solapa_numero"), ("água seguinte", "next_tab"),
+                            ("centro abaixo", "cursor_down"), ("celta para baixo", "cursor_down"), ("para a seleção", "levantar_seleccion"),
+                            ("mostrar grátis", "grid_show"), ("mouse centro", "raton_centro"), ("tabi", "tab")):
+            self.assertEqual(who._get_recognized_command(phrase), key, phrase)
+
+    def test_the_version_that_is_an_order_wins(self):
+        import listening
+        import speech_recognition as sr
+
+        def heard(who, *texts):
+            answer = {"alternative": [{"transcript": text, **({} if n else {"confidence": 0.9})} for n, text in enumerate(texts)]}
+            return listening.GoogleSpeech._choose(answer, who._can_be_done_now)
+        who = assistant()
+        self.assertEqual(heard(who, "quarta seleção", "corta seleção", "copiar"), "corta seleção")
+        self.assertEqual(heard(who, "que calor", "que cor"), "que calor")   # ninguna: la mejor
+        who.dictation_mode = True
+        self.assertEqual(heard(who, "a pagar", "apagar"), "a pagar")        # dictando es texto
+        self.assertEqual(heard(who, "saí do ditado", "sair do ditado"), "sair do ditado")
+        who.dictation_mode, who.active = False, False
+        self.assertEqual(heard(who, "é entre", "enter"), "é entre")
+        self.assertEqual(heard(who, "e ativar", "ativar"), "ativar")
+        with self.assertRaises(sr.UnknownValueError):
+            heard(who)
+
     def test_talking_does_nothing(self):
         for language, talk in (("pt-BR", ("vou cancelar a consulta", "quero salvar o arquivo depois", "ele quer desfazer o negócio", "apagar essas palavras",
-                                          "sair de casa cedo", "a júlia vai dormir", "já falei três vezes", "a seleção jogou bem", "a grade da janela")),
+                                          "sair de casa cedo", "a júlia vai dormir", "já falei três vezes", "a seleção jogou bem", "a grade da janela", "fechar a água", "sabe")),
                                ("es-ES", ("voy a cancelar la cita", "la selección jugó bien", "lo dije tres veces", "julia va a dormir", "sube el volumen un poco"))):
             who = assistant(language)
             for phrase in talk:

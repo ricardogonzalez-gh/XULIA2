@@ -169,14 +169,26 @@ class GoogleSpeech:
         except ImportError:
             self._google = None
 
-    def recognize(self, audio, language):
-        """El texto. sr.UnknownValueError si no se entendió; sr.RequestError si no se pudo preguntar."""
+    def recognize(self, audio, language, useful=lambda text: False):
+        """El texto. sr.UnknownValueError si no se entendió; sr.RequestError si no se pudo preguntar.
+
+        Google manda varias versiones de lo que oyó: gana la primera que `useful` acepte y, si ninguna, la mejor
+        según él. De "nova aba" la mejor era "nova ava", pero la segunda era "nova aba"."""
         audio = self._completed(audio)
         if self._google is None or self._behind_proxy():
-            return self._recognizer.recognize_google(audio, language=language, endpoint=self._endpoint)
+            return self._choose(self._recognizer.recognize_google(audio, language=language, endpoint=self._endpoint,
+                                                                  show_all=True), useful)
         request = self._google.create_request_builder(endpoint=self._endpoint, language=language).build(audio)
         answer = self._post(request.selector, request.data, dict(request.header_items()))
-        return self._google.OutputParser(show_all=False, with_confidence=False).parse(answer)
+        return self._choose(self._google.OutputParser(show_all=True, with_confidence=False).parse(answer), useful)
+
+    @staticmethod
+    def _choose(answer, useful):
+        heard = [option for option in (answer or {}).get('alternative', ()) if option.get('transcript')]
+        if not heard:
+            raise sr.UnknownValueError()
+        best = max(heard, key=lambda option: option.get('confidence', 0))   # sin confianzas, la primera
+        return next((option['transcript'] for option in heard if useful(option['transcript'])), best['transcript'])
 
     def _completed(self, audio):
         """El audio con silencio al final."""

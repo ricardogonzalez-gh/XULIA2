@@ -1541,6 +1541,15 @@ class VoiceControlAssistant:
                 return True
         return self._get_recognized_command(text) is not None
 
+    def _can_be_done_now(self, text):
+        """Para elegir entre las versiones de Google de una misma frase. Dictando solo cuenta la salida: lo demás
+        es texto y vale la mejor."""
+        if self.active and self.dictation_mode:
+            return next(self._whole_commands(text, ('dictation_off',)), None) is not None
+        if not self.active:
+            return self._get_recognized_command(text) == 'activate'
+        return self._phrase_is_complete(('google', text))
+
     MIN_VOICE_TO_TELL = 0.3    # s: lo más corto que no se entiende suele ser un ruido, no alguien hablando
 
     def _process_phrase(self, phrase):
@@ -1591,7 +1600,7 @@ class VoiceControlAssistant:
             """Google; si no hay red (o no responde a tiempo), Vosk, que es local."""
             if not (vosk_ready and time.time() < self._google_down_until):
                 try:
-                    text = self._google.recognize(audio, self.language)
+                    text = self._google.recognize(audio, self.language, self._can_be_done_now)
                     self._google_answered(True, vosk_ready)
                     return ('google', text)
                 except sr.UnknownValueError:
