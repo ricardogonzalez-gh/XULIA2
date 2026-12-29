@@ -21,6 +21,7 @@ TEXTOS = {
             "- Se é conversa, relato, opinião, ou pede algo que não está na lista, responda \"ninguno\".\n"
             "- Se a frase diz para NÃO fazer algo, responda \"ninguno\".\n"
             "- A frase vem de reconhecimento de voz e pode ter erros: use o sentido.\n"
+            "- Se a frase manda clicar ou apertar algo pelo nome, a ação é \"button\", mesmo que o nome lembre outra ação.\n"
             "- Na dúvida entre conversa e pedido, responda \"ninguno\".\n"
             "- \"valor\" é só para as ações que o indicam; nas outras, deixe vazio.\n"
             "Ações:\n"),
@@ -35,6 +36,7 @@ TEXTOS = {
             "- Si es conversación, un relato, una opinión, o pide algo que no está en la lista, responde \"ninguno\".\n"
             "- Si la frase dice que NO se haga algo, responde \"ninguno\".\n"
             "- La frase viene de un reconocedor de voz y puede tener errores: usa el sentido.\n"
+            "- Si la frase manda pulsar o hacer clic en algo por su nombre, la acción es \"button\", aunque el nombre recuerde a otra.\n"
             "- En la duda entre conversación y orden, responde \"ninguno\".\n"
             "- \"valor\" es solo para las acciones que lo indican; en las demás, déjalo vacío.\n"
             "Acciones:\n"),
