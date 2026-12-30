@@ -254,8 +254,10 @@ class InTheAssistant(unittest.TestCase):
             return mock.Mock(engine=engine, opened=opened, ready=True)
 
         def say(phrase):
+            who.dictation_mode = False
             with contextlib.redirect_stdout(io.StringIO()):
                 who._handle_command(phrase)
+                self.assertEqual(who.dictation_mode, phrase.startswith("ditado"), "«ditado Google» también empieza a dictar")
                 for thread in threading.enumerate():
                     if thread is not threading.current_thread() and "(start)" in thread.name:
                         thread.join(5)

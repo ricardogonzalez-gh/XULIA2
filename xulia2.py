@@ -754,7 +754,7 @@ class VoiceControlAssistant:
             "grid_fine": self._handle_grid_fine,
             "buttons_show": self._handle_buttons_show,
             "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or self._say('dictation_off') or True),
-            "dictation_on": lambda m, t, n: (setattr(self, 'dictation_mode', True) or self._update_tray_icon() or self.notify("Modo dictado activado") or self._say('dictation_on') or True),
+            "dictation_on": lambda m, t, n: self._start_dictating(),
             "correct_last": lambda m, t, n: (self._delete_last_phrase() or True),
             "correct_word": self._select_previous_word,
             "cell_click": self._handle_cell_click,
@@ -830,7 +830,8 @@ class VoiceControlAssistant:
             "cancelar": lambda m, t, n: self._cancel(),
             "salir_xulia": lambda m, t, n: self._leave(),
             "motor_comandos": lambda m, t, n: self._change_engine(m.lastgroup),
-            "motor_dictado": lambda m, t, n: self._change_engine(m.lastgroup, local_commands.DICTATION),
+            # quien dice con qué quiere dictar, quiere dictar: sin esto, lo siguiente se tomaba por órdenes
+            "motor_dictado": lambda m, t, n: self._change_engine(m.lastgroup, local_commands.DICTATION) and self._start_dictating(),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -1663,6 +1664,13 @@ class VoiceControlAssistant:
                                            self._model if engine == 'local' else None)
         new.start()
         return new if new.ready else None
+
+    def _start_dictating(self):
+        self.dictation_mode = True
+        self._update_tray_icon()
+        self.notify("Modo dictado activado")
+        self._say('dictation_on')
+        return True
 
     def _change_engine(self, engine, use=local_commands.COMMANDS):
         self._use_engine(engine, use, chosen=True)
