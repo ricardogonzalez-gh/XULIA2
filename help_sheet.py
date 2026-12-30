@@ -34,7 +34,8 @@ Letras: maiúscula brasil = Brasil | literal vírgula = a palavra
 
 Sinais: aspas | abrir parênteses | fechar parênteses | hífen | sinal arroba | sinal porcentagem | sinal barra
 
-Comandos: risca isso = apaga a última frase | apagar palavra | modo soletrar | sair do ditado
+Comandos: risca isso = apaga a última frase | apagar palavra | apagar três palavras | modo soletrar | sair do ditado
+Cursor: início = da linha | final = da linha | ir para o começo = do texto | ir para o fim = do texto
 """,
         'spell': """
 Letras: alfa = a | bravo = b | claro = c | delta = d | eco = e | faca = f | gato = g | hotel = h | índia = i
@@ -79,7 +80,8 @@ Letras: mayúscula madrid = Madrid | literal coma = la palabra
 
 Signos: comillas | abrir paréntesis | cerrar paréntesis | guion | signo arroba | signo porcentaje | signo barra
 
-Órdenes: borrar última frase | modo deletrear | salir del dictado
+Órdenes: borrar última frase | borrar palabra | borrar tres palabras | modo deletrear | salir del dictado
+Cursor: inicio = de la línea | final = de la línea | ir al principio = del texto | ir al final = del texto
 """,
         'spell': """
 Letras: alicante = a | bilbao = b | cádiz = c | dinamarca = d | españa = e | francia = f | gerona = g | huelva = h | italia = i

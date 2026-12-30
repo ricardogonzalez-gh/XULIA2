@@ -272,6 +272,7 @@ class InTheAssistant(unittest.TestCase):
             self.assertEqual(saved, [("motor_comandos", "sapi")], "solo se guarda lo que funcionó")
             installed[0] = True
             self.assertEqual(say("ditado local"), ("sapi", models[-1]))
+            self.assertGreater(who._exits.nearest("afinal")[0], who.MAYBE_AN_EXIT, "«final» solo vale dicho tal cual")
             sapi = who._local
             self.assertEqual(say("reconhecimento local"), ("local", models[-1]))
             self.assertIs(who._local.opened, who._writer, "un solo modelo en memoria")
@@ -306,7 +307,7 @@ class Dictating(unittest.TestCase):
     def setUp(self):
         self.who, _ = someone()
         self.who.speaker.without_own_voice = lambda audio, end: audio
-        self.who._exits = Vocabulary({key: self.who.commands[key] for key in self.who._WHILE_DICTATING}, "pt-BR")
+        self.who._exits = Vocabulary({key: self.who.commands[key] for key in self.who._ALSO_BY_SOUND}, "pt-BR")
         self.addCleanup(self.who.__dict__.pop, "_recognize_audio", None)
 
     def hear(self, model, google=""):
