@@ -212,8 +212,9 @@ class PanelState:
     """Lo que el panel muestra; lo arma XULIA2 (`_panel_state`)."""
 
     def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None,
-                 listening=(None, 0.0), offline=False):
+                 listening=(None, 0.0), offline=False, notice=()):
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
+        self.notice = tuple(notice)   # líneas que ocupan la barra de dica mientras duren (la IA pregunta o sugiere)
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
         # (None | 'hearing' | 'thinking', nivel de la voz 0-1): que se vea que la voz llegó, para no repetir
         self.voice, level = listening if mode not in DEAF else (None, 0.0)
@@ -227,7 +228,7 @@ class PanelState:
     def key(self, now):
         fresh = self.fresh(now)
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
-                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.offline)
+                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.offline, self.notice)
 
 
 class _Card:
@@ -364,7 +365,7 @@ class StatusPanel:
         self._panel.canvas.delete('all')
         self._panel.canvas.create_image(0, 0, image=self._picture, anchor='nw')
         self._panel.place(x, y, width, self._px(ALTO))
-        lines = [s for s in (how, leave) if s] if show_hint else []
+        lines = list(state.notice) or ([s for s in (how, leave) if s] if show_hint else [])
         if lines:
             left, _, right, bottom = _work_area()
             self._draw_hint(lines, x, min(y, bottom), right - left)

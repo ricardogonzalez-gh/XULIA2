@@ -200,6 +200,10 @@ alternativo=\b(pressionar menu|(?:pulsar\s*)?alternativo|pulsar\s*alt|mantener\s
 pulsar_seleccion=\b(pressionar seleção|pulsar\s*selecci[oó]n|pulsar\s*seleccion|mantener\s*selecci[oó]n|mantener\s*seleccion|pulsar\s*shift|mantener\s*shift)\b|^\s*(?:selecci[óo]n)\s*$
 levantar_seleccion=\b(levantar seleção|levantar\s*selecci[oó]n|soltar\s*selecci[oó]n|soltar\s*seleccion|liberar\s*selecci[oó]n|levantar\s*shift|soltar\s*shift)\b|^\s*(?:(?:parar|fin)\s+selecci[óo]n)\s*$
 
+# Habla natural con IA local (ver ia.py)
+ia_no=^\s*desactivar\s+(?:las\s+|el\s+)?(?:sugerencias|habla\s+natural)\s*$
+ia_sugerir=^\s*(?:activar|encender)\s+(?:las\s+)?sugerencias\s*$
+ia_ejecutar=^\s*(?:activar|encender)\s+(?:el\s+)?habla\s+natural\s*$
 activate=\b(?:xulia\s+)?(activar|ativar)\b|^\s*(?:(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+despertar)\s*$
 deactivate=\b(desactivar|desativar(?!\s+temporariamente))\b|^\s*(?:(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia)\s+dormir)\s*$
 pause=\b(pausar|silenciar|temporalmente|deshabilitar temporalmente|desativar temporariamente)\b

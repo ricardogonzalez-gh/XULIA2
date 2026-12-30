@@ -33,6 +33,7 @@ EVENTS = {
         'dictation_off': "Dictado apagado",
         'no_buttons': "Nada que numerar aquí",
         'mic_error': "Micrófono no disponible",
+        'ia_confirm': "Necesito tu respuesta",
         'closing': "Hasta luego",
     },
     'pt': {
@@ -43,6 +44,7 @@ EVENTS = {
         'dictation_off': "Ditado desligado",
         'no_buttons': "Nada para numerar aqui",
         'mic_error': "Microfone indisponível",
+        'ia_confirm': "Preciso da sua resposta",
         'closing': "Até logo",
     },
 }

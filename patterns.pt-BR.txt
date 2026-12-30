@@ -193,6 +193,10 @@ alternativo=\b(pressionar menu|alternativo|pressionar\s*alt|segurar\s*alt)\b
 pulsar_seleccion=\b(pressionar sele[cç][ãa]o|come[cç]ar sele[cç][ãa]o|segurar\s*sele[cç][ãa]o|pressionar\s*shift|segurar\s*shift)\b|^\s*(?:sele[çc][ãa]o)\s*$
 levantar_seleccion=\b(levantar sele[cç][ãa]o|terminar sele[cç][ãa]o|soltar\s*sele[cç][ãa]o|liberar\s*sele[cç][ãa]o|soltar\s*shift|levantar\s*shift)\b|^\s*(?:parar?\s+(?:a\s+)?sele[çc][ãa]o)\s*$
 
+# Fala natural com IA local (ver ia.py)
+ia_no=^\s*desligar\s+(?:as\s+|a\s+)?(?:sugest[õo]es|fala\s+natural)\s*$
+ia_sugerir=^\s*ligar\s+(?:as\s+)?sugest[õo]es\s*$
+ia_ejecutar=^\s*ligar\s+(?:a\s+)?fala\s+natural\s*$
 activate=^\s*(?:ativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+(?:ativar|acordar))\s*$
 deactivate=^\s*(?:desativar|(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian|sonhar)\s+(?:a\s+)?dorm(?:ir|e)|chora\s+dormir)\s*$
 pause=^\s*(?:pausar|silenciar|desativar temporariamente)\s*$
