@@ -158,6 +158,15 @@ class Spoken(unittest.TestCase):
         who._handle_command("cancelar")
         who._dictate_text.assert_called_once_with("cancelar")
 
+    def test_going_to_sleep_while_dictating(self):
+        who = assistant()
+        who.dictation_mode, who._dictate_text = True, mock.Mock()
+        who._handle_command("desativar")
+        who._handle_command("a xulia dormir cedo é raro")
+        self.assertEqual((who._dictate_text.call_count, who.active, who.dictation_mode), (2, True, True))
+        who._handle_command("xulia dormir")
+        self.assertEqual((who._dictate_text.call_count, who.active, who.dictation_mode), (2, False, False))
+
     def test_scrolling_stops(self):
         for stop in ("parar rolagem", "parar", "cancelar", "modo ditado", "desativar"):
             who = assistant()
