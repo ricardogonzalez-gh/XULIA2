@@ -3,8 +3,9 @@
 Con `Recognizer.listen` cada comando tardaba 0,9 s de silencio + ~0,55 s de Google. Bajar el silencio sin más
 no sirve: con 0,5 s se cortaba una de cada ocho frases de prueba (las dictadas, que tienen pausas). Aquí:
 
-  - PhraseDetector separa voz y fondo con el nivel de los últimos segundos. La biblioteca sube su umbral
-    MIENTRAS se habla, así que una frase larga, o la que sigue enseguida, podía quedar por debajo y salir cortada;
+  - VoiceDetector reconoce la voz humana, no el volumen, así que no depende del micrófono. Si no está instalado,
+    PhraseDetector compara el nivel con el de los últimos segundos (la biblioteca sube su umbral MIENTRAS se habla,
+    y una frase larga, o la que sigue enseguida, podía quedar por debajo y salir cortada);
   - PhraseListener pregunta a Google en cuanto hay un silencio corto, sin dejar de escuchar. Si la persona sigue
     hablando, esa respuesta se tira y no se pierde nada. Si lo dicho ya es un comando entero, la frase termina
     ahí; si no, se espera el silencio de siempre, con la respuesta ya lista;
@@ -25,7 +26,49 @@ from urllib.request import getproxies, proxy_bypass
 
 import speech_recognition as sr
 
+try:
+    from pysilero_vad import SileroVoiceActivityDetector
+except Exception as exc:    # falta, o su DLL no carga en este ordenador: se escucha por volumen
+    print("Escucha por volumen, sin detector de voz:", exc)
+    SileroVoiceActivityDetector = None
+
 GOOGLE_ENDPOINT = "https://www.google.com/speech-api/v2/recognize"
+
+
+class VoiceDetector:
+    """¿Hay una voz humana en este trozo de audio? Lo decide una red neuronal pequeña (Silero VAD), sin Internet.
+
+    El volumen no basta para saberlo: depende del micrófono, de la distancia y del ruido de cada sitio. Con la voz
+    casi a la altura del ruido, por volumen llega entera la mitad de las frases; así, más de nueve de cada diez."""
+
+    START = KEEP = 0.3          # probabilidad de voz para que empiece una frase y para que siga
+    START_CHUNKS = 2            # trozos seguidos con voz: uno solo es un golpe o un clic
+    RATE = 16000                # la que la red entiende
+
+    def __init__(self, sample_rate, sample_width, chunk):
+        self.rate, self.width = sample_rate, sample_width
+        self._network = SileroVoiceActivityDetector()
+        self._block = self._network.chunk_bytes()
+        self._audio, self._resampling = b"", None
+        self._run = 0
+        self._background = None     # el nivel cuando nadie habla
+        self.loudness = 0.0         # veces el fondo: lo fuerte que llega la voz, solo para el anillo del panel
+
+    def voiced(self, chunk, speaking):
+        if self.width != 2:
+            chunk = audioop.lin2lin(chunk, self.width, 2)
+        level = audioop.rms(chunk, 2)
+        if self.rate != self.RATE:
+            chunk, self._resampling = audioop.ratecv(chunk, 2, 1, self.rate, self.RATE, self._resampling)
+        self._audio += chunk
+        while len(self._audio) >= self._block:
+            block, self._audio = self._audio[:self._block], self._audio[self._block:]
+            voice = self._network.process_chunk(block) >= (self.KEEP if speaking else self.START)
+            self._run = self._run + 1 if voice else 0
+        if not speaking and not self._run:
+            self._background = level if self._background is None else 0.95 * self._background + 0.05 * level
+        self.loudness = level / max(self._background or level, PhraseDetector.MIN_LEVEL)
+        return self._run >= self.START_CHUNKS
 
 
 class PhraseDetector:
@@ -100,7 +143,7 @@ class PhraseListener:
     on_voice()                 -> empezó una frase (para ir abriendo la conexión)
     """
 
-    ASK_AFTER = 0.25            # s de silencio para preguntar sin dejar de escuchar
+    ASK_AFTER = 0.15            # s de silencio para preguntar sin dejar de escuchar
     ASK_AFTER_DICTATING = 0.45  # dictando hay muchas pausas cortas: preguntar en todas sería derrochar
     END_IF_COMPLETE = 0.5       # s de silencio que bastan si lo dicho ya es un comando
     END_AFTER = 0.9             # s de silencio que terminan cualquier frase
@@ -109,12 +152,13 @@ class PhraseListener:
     BEFORE = 0.4                # s de audio que se guardan de antes de la voz
     LOUD = 12                   # veces el fondo que llenan el anillo del panel
 
-    def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time):
+    def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time, detector=None):
         self._recognize = recognize
         self._is_complete = is_complete
         self._is_dictating = is_dictating
         self._on_voice = on_voice or (lambda: None)
         self._clock = clock
+        self._make_detector = detector or (VoiceDetector if SileroVoiceActivityDetector else PhraseDetector)
         # dos: si la persona siguió hablando, la pregunta que se tira no puede retrasar a la buena
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='reconoce')
         self._hearing = self._last = None
@@ -132,7 +176,7 @@ class PhraseListener:
     def phrases(self, source, keep_going, paused=lambda: False):
         """Genera las frases que se dicen ante `source` (AudioSource abierto) mientras `keep_going()`."""
         seconds = source.CHUNK / float(source.SAMPLE_RATE)
-        detector = self._detector = PhraseDetector(source.SAMPLE_RATE, source.SAMPLE_WIDTH, source.CHUNK)
+        detector = self._detector = self._make_detector(source.SAMPLE_RATE, source.SAMPLE_WIDTH, source.CHUNK)
         self._hearing = None
         before = max(1, int(math.ceil(self.BEFORE / seconds)))
         frames, speaking = collections.deque(maxlen=before), False
