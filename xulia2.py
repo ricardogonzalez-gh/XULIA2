@@ -46,6 +46,8 @@ from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_ti
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
+import local_commands
+from vocabulary import Vocabulary
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
 import everyday
@@ -420,7 +422,8 @@ class VoiceControlAssistant:
         self._phrase_queue = Queue()
         self._google = GoogleSpeech(self.recognizer)
         self._listener = PhraseListener(self._recognize_phrase, self._phrase_is_complete,
-                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started)
+                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started,
+                                        may_go_on=self._may_go_on)
         self._mic_failed = False          # ya se avisó de que el micrófono no responde
         self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
         self._mouse_held = False          # "ratón mantener"
@@ -474,6 +477,7 @@ class VoiceControlAssistant:
         self.command_queue = Queue()
         self.icon = None
         self.running = True
+        self._use_engine(local_commands.chosen_engine())
         # Correction dialog GUI thread state
         self._tk_queue = Queue()
         # Modo botones numerados: la ventana de números vive en el hilo de Tk (por _tk_queue).
@@ -823,6 +827,7 @@ class VoiceControlAssistant:
             "desplazar_parar": lambda m, t, n: (self._scroller.stop() or True),
             "cancelar": lambda m, t, n: self._cancel(),
             "salir_xulia": lambda m, t, n: self._leave(),
+            "motor_comandos": lambda m, t, n: self._change_engine(m.lastgroup),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -1409,6 +1414,8 @@ class VoiceControlAssistant:
     def stop(self):
         self.running = False
         self.active = False
+        if self._local is not None:
+            self._local.stop()
         self._release_inputs()
         self.speaker.stop()
         self.grid.hide()
@@ -1565,7 +1572,70 @@ class VoiceControlAssistant:
     def _recognize_phrase(self, audio, captured_end):
         """(motor, texto), o None si solo se oyó la propia voz de respuesta. Se llama desde listening.py."""
         audio = self.speaker.without_own_voice(audio, captured_end)
-        return None if audio is None else self._recognize_audio(audio)
+        if audio is None:
+            return None
+        local = self._local
+        # dictando no: ahí cualquier frase vale, y una orden mal oída borraría o dejaría de escribir
+        if local is None or not local.ready or (self.active and self.dictation_mode):
+            return self._recognize_audio(audio)
+        guess = local.recognize(audio)
+        if guess.order or local.is_conversation(guess):
+            return 'local', guess.text
+        engine, text = self._recognize_audio(audio)
+        if text and not self._can_be_done_now(text):
+            better = local.better(text, guess)
+            if better:
+                return engine + '+local', better
+        return engine, text or guess.text
+
+    _local = None       # LocalCommands, si las órdenes se reconocen en el equipo (ver local_commands.py)
+    _engine = 'google'  # el último que se pidió
+
+    def _use_engine(self, engine, chosen=False):
+        """Cambia de reconocedor de órdenes sin dejar de escuchar: mientras el nuevo arranca, vale el de antes.
+        `chosen`: lo pidió la persona, y si se puede queda para la próxima vez."""
+        self._engine = engine
+        if engine == 'google':
+            old, self._local = self._local, None
+            if old is not None:
+                old.stop()
+            if chosen:
+                local_commands.choose_engine(engine)
+                self.notify("Órdenes: reconocimiento de Google")
+            return
+
+        def start():
+            rules = {key: rule for key, rule in self.commands.items() if key in self._command_handlers}
+            new = local_commands.LocalCommands(Vocabulary(rules, self.language), self.language, self._can_be_done_now, engine)
+            for part, reason in new.start().items():
+                print(f"Reconocimiento local: sin {part}: {reason}")
+            if not self.running or self._engine != engine:      # mientras arrancaba se pidió otro
+                new.stop()
+                return
+            if not new.ready:
+                self.notify("Ese reconocimiento no está instalado: sigue el de antes", failed='failed' if chosen else None)
+                return
+            old, self._local = self._local, new
+            if old is not None:
+                old.stop()
+            if chosen:
+                local_commands.choose_engine(engine)
+            self.notify("Órdenes: reconocimiento en este equipo")
+        threading.Thread(target=start, daemon=True).start()
+
+    def _change_engine(self, engine):
+        self._use_engine(engine, chosen=True)
+        return True
+
+    def _may_go_on(self, result):
+        """¿Lo dicho puede ser el comienzo de otra orden? "Apagar"... "palavra"; "vinte"... "e três"; "clicar em salvar"... "como"."""
+        local, text = self._local, (self._strip_command_prefix(result[1]) if result else '') or ''
+        if local is None:
+            return True
+        text = text.strip(" .,;:!?¡¿…")
+        number = number_from_words(text) or 0
+        return (number >= 20 and number % 10 == 0) or local.vocabulary.may_go_on(text) or (
+            self._get_recognized_command(text) in self._TAKES_NAME)
 
     def _phrase_is_complete(self, result):
         """¿Lo reconocido ya es un comando entero (o un número, con números en pantalla)? Entonces no se espera más."""

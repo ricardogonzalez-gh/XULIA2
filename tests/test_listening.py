@@ -74,12 +74,13 @@ class Later:
 
 
 def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False, told=None,
-           detector=listening.PhraseDetector):
+           detector=listening.PhraseDetector, final=False):
     """[(comienzo, fin de la voz, entrega)] de cada frase, en segundos, y cuántas veces se preguntó. En `told` se
     apunta lo que el panel puede contar en cada instante: (segundo, estado, nivel de la voz)."""
     source, asked = Source(data), []
     listener = listening.PhraseListener(lambda audio, end: (end - len(audio.frame_data) / 2 / RATE, end), lambda result: complete,
-                                        lambda: dictating, clock=lambda: source.stream.now(), detector=detector)
+                                        lambda: dictating, clock=lambda: source.stream.now(), detector=detector,
+                                        may_go_on=lambda result: not final)
 
     class Pool:
         def submit(self, function, *arguments):
@@ -108,6 +109,13 @@ class WhenAPhraseEnds(unittest.TestCase):
         self.assertLess(start, 1.0)
         self.assertAlmostEqual(ended, 1.8, delta=0.12)
         self.assertLess(delivered - ended, 0.85, "con la biblioteca eran 0,9 s de silencio más la respuesta")
+
+    def test_a_command_that_cannot_go_on_is_done_at_once(self):
+        """Con la respuesta en el propio equipo, esperar medio segundo era lo que más tardaba."""
+        for final, least, most in ((True, 0.24, 0.32), (False, 0.48, 0.56)):
+            found, _ = listen(quiet(1) + voice(0.8) + quiet(2), complete=True, delay=0.05, final=final)
+            self.assertGreater(found[0][2] - found[0][1], least)
+            self.assertLess(found[0][2] - found[0][1], most)
 
     def test_what_is_not_a_command_yet_waits_but_its_answer_is_ready(self):
         found, _ = listen(quiet(1) + voice(0.8) + quiet(2), complete=False)

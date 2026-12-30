@@ -45,6 +45,7 @@ borrar_parrafo=^\s*(?:apagar\s+(?:o\s+)?par[áa]grafo)\s*$
 suprimir_parrafo=^\s*(?:suprimir\s+(?:o\s+)?par[áa]grafo)\s*$
 suprimir_linea=^\s*(?:suprimir\s+(?:a\s+)?linha)\s*$
 salir_xulia=^\s*(?:sair\s+d[aeo]\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|julian))\s*$
+motor_comandos=^\s*reconhecimento\s+(?:(?P<local>local)|(?P<sapi>microsoft)|(?P<google>google))\s*$
 
 dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b|^\s*(?:cancelar\s+(?:digitado|agitada|resultado)|celular\s+ditado|cancela(?:\s+o)?\s+ditado)\s*$
 dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$
