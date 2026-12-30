@@ -110,6 +110,17 @@ class Around(unittest.TestCase):
         self.assertFalse(self.inside())
 
 
+class LooseWindows(unittest.TestCase):
+    def test_a_window_with_a_title_bar_is_not_a_menu(self):
+        """La barra de título tiene dentro un "menú del sistema", aunque nadie lo haya abierto."""
+        styles = {1: 0x80000000, 2: 0x80C80000, 3: 0x14CF0000, 4: 0x80800000}   # menú, cuadro, ventana, menú con borde
+        drawn = object.__new__(open_menu._Drawn)
+        drawn._window, drawn._uc, drawn._uia, drawn._option = WINDOW, mock.Mock(), mock.Mock(), None
+        with mock.patch.object(open_menu.nb, "loose_windows", lambda window: list(styles)), \
+                mock.patch.object(open_menu.nb, "user32", mock.Mock(GetWindowLongW=lambda window, which: styles[window])):
+            self.assertEqual(drawn.windows(), [1, 4])
+
+
 class Saying(unittest.TestCase):
     def cancel(self, closed, dragging=False, language="pt-BR"):
         who, order = assistant(language), []
