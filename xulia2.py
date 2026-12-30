@@ -1766,6 +1766,10 @@ class VoiceControlAssistant:
 
     def _obey_dictating(self, text, stripped, normalized):
         for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+            if key == 'deactivate':
+                if not re.search("dorm", phrase, re.I):
+                    continue    # "desactivar" a secas, dictando, es una palabra
+                self._command_handlers['dictation_off'](match, phrase, phrase.lower())
             self._command_handlers[key](match, phrase, phrase.lower())
             return
         leave = self._leaves_dictation(stripped)
@@ -1775,7 +1779,7 @@ class VoiceControlAssistant:
 
     # se dicen dictando; cualquier otra cosa se escribe
     _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
-                        'hide_help', 'help')
+                        'hide_help', 'help', 'deactivate')
 
     def _leaves_dictation(self, phrase):
         """"...y nada más, salir del dictado": dónde empieza la orden de salir, si la frase TERMINA en ella."""
