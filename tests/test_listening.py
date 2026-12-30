@@ -175,6 +175,31 @@ class WhatThePanelTells(unittest.TestCase):
         self.assertLess(highest(120), highest(300))
         self.assertLess(highest(300), highest(3000))
         self.assertEqual(highest(3000), 1.0)
+class MicrophoneThatChangesItsVolume(unittest.TestCase):
+    """Muchos micrófonos se bajan el volumen con la voz y se lo suben al callarse. Medido en uso real: 29 de 43 frases
+    duraban más de 3 s, casi todas de una o dos palabras, porque el ruido que volvía parecía voz."""
+
+    def test_the_noise_that_comes_back_is_not_voice(self):
+        found, asked = listen(sound(3, 60) + voice(0.8) + sound(0.5, 15) + sound(6, 60), complete=True)
+        self.assertEqual((len(found), asked), (1, 1))
+        self.assertAlmostEqual(found[0][1], 3.8, delta=0.12)
+        self.assertLess(found[0][2] - found[0][1], 0.85)
+
+    def test_a_noise_gate_that_opens_with_the_voice(self):
+        found, _ = listen(sound(3, 8) + voice(0.8) + sound(6, 80), complete=True)
+        self.assertEqual(len(found), 1)
+        self.assertLess(found[0][2], 3.8 + 1.0)
+
+    def test_a_loose_noise_does_not_hold_the_phrase(self):
+        clicks = b"".join(sound(0.02, 900) + quiet(0.28) for _ in range(12))
+        found, _ = listen(quiet(1) + voice(0.8) + clicks, complete=True)
+        self.assertEqual(len(found), 1)
+        self.assertLess(found[0][2], 1.8 + 1.2)
+
+    def test_a_knock_before_a_weak_voice_does_not_hide_it(self):
+        found, _ = listen(quiet(1) + sound(0.06, 9000) + voice(1.5, 400) + quiet(2), complete=False)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0][1], 2.56, delta=0.15)
 
 
 class WhatIsVoice(unittest.TestCase):
