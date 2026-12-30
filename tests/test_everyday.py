@@ -68,7 +68,7 @@ class Spoken(unittest.TestCase):
         self.keys.mouseDown = lambda button: self.pressed.append("botón-abajo")
         self.keys.mouseUp = lambda button: self.pressed.append("botón-arriba")
         self.program = mock.Mock(return_value="chrome.exe")
-        for target, name, value in ((xulia2, "pyautogui", self.keys), (everyday, "foreground_program", self.program)):
+        for target, name, value in ((xulia2, "pyautogui", self.keys), (everyday, "foreground_program", self.program), (xulia2.open_menu, "close", mock.Mock(return_value=False))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
