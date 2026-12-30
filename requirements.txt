@@ -21,6 +21,10 @@ plyer==2.1.0
 # win10toast usa pkg_resources, que setuptools 81 ya no incluye
 setuptools<81
 
+# Opcional: órdenes con un modelo de texto libre en el propio equipo (motor_comandos = local, ver local_commands.py).
+# El modelo se instala aparte, y su licencia es la suya.
+# sherpa-onnx==2.0.4
+
 # --- ARGOS: ratón con la cabeza ---
 # mediapipe 0.10.30 o posterior retira mp.solutions y ARGOS perdería el face_mesh en silencio
 mediapipe==0.10.21

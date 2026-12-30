@@ -139,22 +139,25 @@ class PhraseListener:
 
     recognize(audio, instante) -> lo que devuelva se entrega con la frase (se llama en otro hilo)
     is_complete(resultado)     -> True si ya es un comando entero y no hay que esperar más
+    may_go_on(resultado)       -> True si puede ser solo el comienzo de otro más largo
     is_dictating()             -> True en el dictado
     on_voice()                 -> empezó una frase (para ir abriendo la conexión)
     """
 
     ASK_AFTER = 0.15            # s de silencio para preguntar sin dejar de escuchar
     ASK_AFTER_DICTATING = 0.45  # dictando hay muchas pausas cortas: preguntar en todas sería derrochar
-    END_IF_COMPLETE = 0.5       # s de silencio que bastan si lo dicho ya es un comando
+    END_IF_COMPLETE = 0.5       # s de silencio que bastan si lo dicho ya es un comando ("apagar"... "palavra")
+    END_IF_FINAL = 0.25         # ...y si ninguno más largo empieza así
     END_AFTER = 0.9             # s de silencio que terminan cualquier frase
     MIN_VOICE = 0.15            # s de voz: menos es un golpe ("enter" y "tab" duran más)
     LONG_PHRASE = 15            # s: a partir de aquí basta una pausa corta (Google no acepta audios muy largos)
     BEFORE = 0.4                # s de audio que se guardan de antes de la voz
     LOUD = 12                   # veces el fondo que llenan el anillo del panel
 
-    def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time, detector=None):
+    def __init__(self, recognize, is_complete, is_dictating, on_voice=None, clock=time.time, detector=None,
+                 may_go_on=lambda result: True):
         self._recognize = recognize
-        self._is_complete = is_complete
+        self._is_complete, self._may_go_on = is_complete, may_go_on
         self._is_dictating = is_dictating
         self._on_voice = on_voice or (lambda: None)
         self._clock = clock
@@ -215,7 +218,7 @@ class PhraseListener:
                 self._hearing = 'asked'
             long_phrase = len(frames) * seconds > self.LONG_PHRASE
             if quiet >= self.END_AFTER or (long_phrase and asked is not None) or (
-                    not dictating and quiet >= self.END_IF_COMPLETE and self._answered(asked)):
+                    not dictating and quiet >= self.END_IF_FINAL and self._answered(asked, quiet)):
                 self._hearing = None
                 yield asked
                 frames, speaking, asked = collections.deque(frames[-before:], maxlen=before), False, None
@@ -224,10 +227,11 @@ class PhraseListener:
         audio = sr.AudioData(b"".join(frames), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
         return Phrase(self._pool.submit(self._recognize, audio, self._clock()), ended, voice)
 
-    def _answered(self, phrase):
+    def _answered(self, phrase, quiet):
         future = phrase._future
         try:
-            return future.done() and bool(self._is_complete(future.result()))
+            return future.done() and bool(self._is_complete(future.result())) and (
+                quiet >= self.END_IF_COMPLETE or not self._may_go_on(future.result()))
         except Exception:
             return False    # el error lo verá quien recoja la frase
 
