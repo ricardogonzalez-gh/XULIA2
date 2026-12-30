@@ -39,8 +39,8 @@ class Compose(unittest.TestCase):
     def test_the_same_words_inside_a_sentence_are_words(self):
         for rules, phrases in (
                 (PT, ("esse é o ponto", "do ponto de vista dele", "vou confirmar a consulta", "comprei uma nova linha de ônibus", "cheguei em ponto",
-                      "falta espaço aqui", "coloque entre aspas", "o sinal estava fechado", "até certo ponto eu concordo", "o ponto de ônibus fica longe")),
-                (ES, ("ese es el punto", "desde mi punto de vista", "voy a confirmar la cita", "una nueva línea de metro", "no queda espacio aquí",
+                      "falta espaço aqui", "coloque entre aspas", "escreva um novo parágrafo", "isso está entre parênteses", "tire os parênteses", "vou confirmar", "o sinal estava fechado", "até certo ponto eu concordo", "o ponto de ônibus fica longe")),
+                (ES, ("ese es el punto", "desde mi punto de vista", "voy a confirmar la cita", "una nueva línea de metro", "no queda espacio aquí", "escribe un nuevo párrafo", "voy a confirmar",
                       "estaba a punto de salir", "hizo una exclamación de sorpresa", "el guion de la película"))):
             for phrase in phrases:
                 with self.subTest(phrase):
@@ -50,6 +50,17 @@ class Compose(unittest.TestCase):
         self.check(PT, (("Oi", "confirmar", [INTRO]), ("Oi", "nova linha", [INTRO, INTRO]), ("Oi", "novo parágrafo", [".", INTRO, INTRO]),
                         ("Oi", "ponto final confirmar", [".", INTRO])))
         self.check(ES, (("Hola", "confirmar", [INTRO]), ("Hola", "nueva línea", [INTRO, INTRO]), ("Hola", "punto y aparte", [".", INTRO, INTRO])))
+
+    def test_a_new_line_in_the_middle_of_the_phrase(self):
+        self.check(PT, (("", "bom dia nova linha tudo bem", ["Bom dia", INTRO, INTRO, "Tudo bem"]),
+                        ("Oi", "até logo novo parágrafo", [" até logo.", INTRO, INTRO]),
+                        ("Oi", "até logo ponto final novo parágrafo obrigado", [" até logo.", INTRO, INTRO, "Obrigado"])))
+        self.check(ES, (("", "buenos días nueva línea qué tal", ["Buenos días", INTRO, INTRO, "Qué tal"]),
+                        ("Hola", "hasta luego punto y aparte gracias", [" hasta luego.", INTRO, INTRO, "Gracias"])))
+
+    def test_other_ways_of_saying_it(self):
+        self.check(PT, (("Oi", "tudo certo ponto", " tudo certo."), ("Oi", "abre parênteses teste fecha parênteses", " (teste)"),
+                        ("Oi", "teste parênteses um fechar parênteses", " teste (um)"), ("", "ele disse abre aspas oi fecha aspas", 'Ele disse "oi"')))
 
     def test_a_new_paragraph_does_not_repeat_the_full_stop(self):
         self.check(PT, (("Oi.", "novo parágrafo", [INTRO, INTRO]), ("Tudo bem?", "parágrafo novo", [INTRO, INTRO])))

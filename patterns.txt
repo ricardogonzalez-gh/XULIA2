@@ -330,7 +330,7 @@ tecla_numero=\btecla\s*(\d{1,2}|cero|zero|uno|um|dos|dois|tres|três|cuatro|quat
 open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicación|abrir aplicação)\b
 
 # Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
-# {intro} pulsa la tecla y solo vale si la frase son solo órdenes; {solo} exige lo mismo sin pulsar nada;
+# {intro} pulsa la tecla; {solo} exige que la frase sean solo órdenes;
 # {mayúscula} es para la palabra siguiente.
 \bcoma\b => ,
 \bpunto\s+y\s+coma\b => ;
@@ -361,6 +361,7 @@ open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicaci
 \bsigno\s+(?:de\s+)?euro\b => €
 \b(?:(?:letra|una)\s+)?may[úu]sculas?\s+(?=\w) => {mayúscula}
 \bespacio\b => "{solo} "
-\bconfirmar\b => {intro}
-\bnueva\s+l[íi]nea\b => {intro}{intro}
-\b(?:punto\s+y\s+aparte|nuevo\s+p[áa]rrafo|p[áa]rrafo\s+nuevo)\b => .{intro}{intro}
+# solo si no se dijo otra cosa: en un chat enviaría el mensaje a medias
+\bconfirmar\b => {solo}{intro}
+(?<!\buna )(?<!\bla )(?<!\besa )(?<!\besta )\bnueva\s+l[íi]nea\b(?!\s+del?\b) => {intro}{intro}
+(?<!\bun )(?<!\bel )(?<!\bdel )(?<!\bal )(?<!\bese )(?<!\beste )(?<!\bcada )\b(?:punto\s+y\s+aparte|nuevo\s+p[áa]rrafo|p[áa]rrafo\s+nuevo)\b(?!\s+(?:del?|que)\b) => .{intro}{intro}

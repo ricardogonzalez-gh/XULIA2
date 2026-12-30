@@ -197,7 +197,7 @@ pause=^\s*(?:pausar|silenciar|desativar temporariamente)\s*$
 
 # Spelling mode activation
 salir_modo_deletrear=\b(sair do modo soletrar|sair do soletrar)\b
-modo_deletrear=\b(modo soletrar)\b
+modo_deletrear=\b(modos?\s+(?:de\s+)?(?:soletr(?:ar|a|ando|e|ei|a[çc][ãa]o)|soletracao)|mudo\s+soletrar)\b
 
 # Spelling single-letter commands (no 'tecla' prefix) - map to letters
 alicante=^\s*(?:alicante|alfa)\s*$
@@ -316,24 +316,24 @@ tecla_numero=(?:\btecla|^\s*n[úu]mero)\s*(\d{1,2}|zero|um|uma|dois|duas|três|t
 open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 
 # Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
-# {intro} pulsa la tecla y solo vale si la frase son solo órdenes; {solo} exige lo mismo sin pulsar nada;
+# {intro} pulsa la tecla; {solo} exige que la frase sean solo órdenes;
 # {mayúscula} es para la palabra siguiente.
 \bv[íi]rgula\b => ,
 \bponto\s+e\s+v[íi]rgula\b => ;
 \bdois\s+pontos\b => :
 \bponto\s+final\b => .
 # "ponto" a secas, solo al final y si no es la palabra: "esse é o ponto", "nesse ponto", "ponto de vista"
-(?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bcerto )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
+(?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bat[ée] certo )(?<!\bum certo )(?<!\bem certo )(?<!\bde certo )(?<!\ba certo )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
 \bponto\s+de\s+interroga[çc][ãa]o\b => ?
 \bponto\s+de\s+exclama[çc][ãa]o\b => !
 \bretic[êe]ncias\b => ...
-\babrir\s+par[êe]nteses?\b => (
-\bfechar\s+par[êe]nteses?\b => )
-\babrir\s+colchetes?\b => [
-\bfechar\s+colchetes?\b => ]
-\babrir\s+chaves?\b => {
-\bfechar\s+chaves?\b => }
-(?<!\bentre )\baspas\b => '"'
+\babr(?:ir|[ea])\s+par[êe]nteses?\b => (
+\bfech(?:ar|[ea])\s+par[êe]nteses?\b => )
+\babr(?:ir|[ea])\s+colchetes?\b => [
+\bfech(?:ar|[ea])\s+colchetes?\b => ]
+\babr(?:ir\s+chaves?|[ea]\s+chaves)\b => {
+\bfech(?:ar\s+chaves?|[ea]\s+chaves)\b => }
+(?<!\bentre )(?:\b(?:abr(?:ir|[ea])|fech(?:ar|[ea]))\s+)?\baspas\b => '"'
 \bh[íi]fen\b => -
 \bap[óo]strofo\b => "'"
 \bsinal\s+(?:de\s+)?arroba\b => @
@@ -357,8 +357,9 @@ open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 \bsinal\s+primeira\b => ª
 \b(?:(?:letra|uma)\s+)?mai[úu]scul[ao]s?\s+(?=\w) => {mayúscula}
 \bespa[çc]o\b => "{solo} "
-\bpar[êe]nteses\b => {solo}(
+(?<!\bentre )(?<!\bos )(?<!\bdos )(?<!\bnos )(?<!\bem )(?<!\bde )\bpar[êe]nteses\b => (
 \bcedilha\b => {solo}ç
-\bconfirmar\b => {intro}
-\bnova\s+linha\b => {intro}{intro}
-\b(?:par[áa]grafo\s+novo|novo\s+par[áa]grafo|ponto\s+e\s+par[áa]grafo)\b => .{intro}{intro}
+# solo si no se dijo otra cosa: en un chat enviaría el mensaje a medias
+\bconfirmar\b => {solo}{intro}
+(?<!\buma )(?<!\ba )(?<!\bda )(?<!\bna )(?<!\bessa )\bnova\s+linha\b(?!\s+d[eoa]\b) => {intro}{intro}
+(?<!\bum )(?<!\bo )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\bcada )\b(?:par[áa]grafo\s+novo|novo\s+par[áa]grafo|ponto\s+e\s+par[áa]grafo)\b(?!\s+(?:d[eoa]|que)\b) => .{intro}{intro}
