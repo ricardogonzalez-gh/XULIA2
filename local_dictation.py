@@ -24,6 +24,8 @@ _ALSO = {"pt": {"uma": 1, "duas": 2, "catorze": 14, "cem": 100, "duzentas": 200,
 _AND = {"pt": "e", "es": "y"}
 _PERCENT = {"pt": "por cento", "es": "por ciento"}
 _NUMBERED = {"pt": "dia|número|página|artigo|item|sala|apartamento|capítulo", "es": "día|número|página|artículo|sala|apartamento|capítulo"}
+_AT = {"pt": "às as das pelas", "es": "las"}      # detrás va una hora: "às quatorze e trinta" -> às 14:30
+_HOURS, _MINUTES = ("hora", "horas"), ("minuto", "minutos")
 SMALL = 10          # hasta aquí se deja en palabras: "três caixas"
 DIGITS_IN_A_ROW = 4     # "dois um nove oito...": un teléfono; con menos puede ser contar
 
@@ -72,6 +74,23 @@ def _number_at(words, start, values, joint):
     return (total + block, end - start) if end > start else (None, 0)
 
 
+def _time_at(words, start, values, joint):
+    """("14:30", cuántas palabras) de la hora con minutos que empieza en `start`; (None, 0) si no la hay."""
+    hour, size = _number_at(words, start, values, joint)
+    if not size or hour > 23:
+        return None, 0
+    end = start + size
+    end += end < len(words) and words[end] in _HOURS
+    if end >= len(words) or words[end] != joint:
+        return None, 0
+    minutes, size = _number_at(words, end + 1, values, joint)
+    end += 1 + size
+    named = end < len(words) and words[end] in _MINUTES
+    if not size or not 0 < minutes < 60 or (minutes < 10 and not named):    # "das duas e três pessoas"
+        return None, 0
+    return f"{hour}:{minutes:02d}", end + named - start
+
+
 def with_digits(text, language):
     """Los números en cifras, como los escribe Google: "vinte e cinco" -> 25, "quinze por cento" -> 15%. Los pequeños, no."""
     language = language[:2]
@@ -98,6 +117,12 @@ def with_digits(text, language):
         plain = position        # hasta dónde solo hay espacios: "vinte, trinta" son dos números
         while plain < len(words) and gaps[plain] == " ":
             plain += 1
+        if position and words[position - 1] in _AT[language].split():
+            time, size = _time_at(words[:plain + 1], position, values, joint)
+            if size:
+                result.append(time + gaps[position + size - 1])
+                position += size
+                continue
         value, size = _number_at(words[:plain + 1], position, values, joint)
         if not size or (words[position] in ("cento", "ciento") and size == 1):
             result.append(tokens[2 * position] + gaps[position])
