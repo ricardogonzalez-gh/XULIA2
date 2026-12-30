@@ -3,8 +3,8 @@
 Las reglas están en patterns.<idioma>.txt, `lo que se dice => lo que se escribe`. Adaptado del dictado de la 1.5:
   - la coma va pegada a la palabra de antes aunque se diga después de una pausa, y no se deja un espacio de más;
   - tras un punto, o al empezar el texto, la palabra siguiente lleva mayúscula: se mira lo que hay escrito antes del cursor;
-  - lo que pulsa Intro ("nova linha", "confirmar") solo vale si en la frase no hay otra cosa: en medio de una frase es
-    una palabra más, y en un chat enviaría el mensaje a medias;
+  - "nova linha" y "novo parágrafo" valen también en medio de la frase; "confirmar", solo si no se dijo otra cosa: en
+    un chat enviaría el mensaje a medias;
   - "literal vírgula" escribe la palabra.
 
 En la regla, {intro} es la tecla, {solo} exige que la frase sean solo órdenes, y {mayúscula} afecta a la palabra siguiente.
@@ -25,7 +25,7 @@ def _pieces(phrase, rules, literal, only_orders):
         found = None
         for pattern, output in rules:
             match = pattern.search(phrase, position)
-            if match and match.group().strip() and (only_orders or not (INTRO in output or _SOLO in output)):
+            if match and match.group().strip() and (only_orders or _SOLO not in output):
                 if found is None or (match.start(), -match.end()) < (found[0].start(), -found[0].end()):
                     found = match, output
         if found is None:
@@ -98,9 +98,10 @@ def compose(phrase, rules, before=None, literal="literal"):
         if output is None:
             page.words(text)
             continue
+        output = output.replace(_SOLO, "")
         if output.startswith("." + INTRO) and (page._tail or "").rstrip(" ").endswith((".", "!", "?", ":", "\n")):
             output = output[1:]   # la frase ya estaba terminada: "parágrafo novo" no le pone otro punto
-        for part in re.split(r"(\{[^{}]+\})", output.replace(_SOLO, "")):
+        for part in re.split(r"(\{[^{}]+\})", output):
             if part == INTRO:
                 page.written += "\n"
             elif part == _CAPITAL:

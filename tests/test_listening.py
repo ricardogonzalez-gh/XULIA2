@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.dont_write_bytecode = True
@@ -72,12 +73,13 @@ class Later:
         return self.value
 
 
-def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False, told=None):
+def listen(data, complete=False, dictating=False, delay=0.5, paused=lambda now: False, told=None,
+           detector=listening.PhraseDetector):
     """[(comienzo, fin de la voz, entrega)] de cada frase, en segundos, y cuántas veces se preguntó. En `told` se
     apunta lo que el panel puede contar en cada instante: (segundo, estado, nivel de la voz)."""
     source, asked = Source(data), []
     listener = listening.PhraseListener(lambda audio, end: (end - len(audio.frame_data) / 2 / RATE, end), lambda result: complete,
-                                        lambda: dictating, clock=lambda: source.stream.now())
+                                        lambda: dictating, clock=lambda: source.stream.now(), detector=detector)
 
     class Pool:
         def submit(self, function, *arguments):
@@ -227,6 +229,115 @@ class WhatIsVoice(unittest.TestCase):
     def test_the_pause_does_not_listen(self):
         found, asked = listen(quiet(1) + voice(1) + quiet(2), paused=lambda stream: stream.read(8000) is None or stream.now() < 3)
         self.assertEqual((found, asked), ([], 0))
+
+
+class Network:
+    """Una red de mentira: la probabilidad de cada trozo es su primera muestra entre mil."""
+
+    def __init__(self):
+        self.blocks = []
+
+    @staticmethod
+    def chunk_bytes():
+        return 1024
+
+    def process_chunk(self, block):
+        self.blocks.append(len(block))
+        return array.array('h', block)[0] / 1000
+
+
+def probabilities(*values):
+    return b"".join(array.array('h', [int(value * 1000)] * 512).tobytes() for value in values)
+
+
+class RecognizingAVoice(unittest.TestCase):
+    """VoiceDetector: la red dice cuánto se parece a una voz; aquí se decide cuándo empieza y cuándo sigue."""
+
+    def detector(self, rate=RATE, chunk=512):
+        with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', Network):
+            return listening.VoiceDetector(rate, 2, chunk)
+
+    def test_one_block_alone_is_a_knock(self):
+        detector = self.detector()
+        heard = [detector.voiced(probabilities(p), False) for p in (0, 0.9, 0, 0.9, 0.9, 0.9)]
+        self.assertEqual(heard, [False, False, False, False, True, True])
+
+    def test_the_microphone_can_deliver_any_size(self):
+        detector, data = self.detector(chunk=700), probabilities(0, 0, 0.9, 0.9, 0.9, 0.9, 0.9)
+        heard = [detector.voiced(data[i:i + 1400], False) for i in range(0, len(data) - 1399, 1400)]
+        self.assertEqual(set(detector._network.blocks), {1024}, "la red solo admite trozos de 512 muestras")
+        self.assertEqual((heard[0], heard[-1]), (False, True))
+
+    def test_other_rates_are_converted(self):
+        for rate, chunk in ((44100, 1024), (48000, 1024), (8000, 256)):
+            detector = self.detector(rate, chunk)
+            for _ in range(rate // chunk):
+                detector.voiced(bytes(chunk * 2), False)
+            self.assertAlmostEqual(len(detector._network.blocks), 16000 / 512, delta=2, msg=str(rate))
+
+    def test_without_it_the_volume_decides(self):
+        with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', None):
+            found, _ = listen(quiet(1) + voice(0.8) + quiet(2), detector=None)
+        self.assertEqual(len(found), 1)
+
+
+def spoken(text):
+    """`text` dicho por una voz de Windows, en memoria. None si no se puede."""
+    try:
+        import win32com.client
+        stream, speaker = win32com.client.Dispatch("SAPI.SpMemoryStream"), win32com.client.Dispatch("SAPI.SpVoice")
+        stream.Format.Type = 18     # 16 kHz, 16 bits, mono
+        speaker.AudioOutputStream = stream
+        speaker.Speak(text)
+        return bytes(stream.GetData())
+    except Exception:
+        return None
+
+
+def mixed(voice_data, level, noise_level, before=3.0, after=2.0):
+    """La voz a `level` de media, con ruido constante de `noise_level` también antes y después."""
+    samples = array.array('h', voice_data)
+    loud = [v for v in samples if abs(v) > 300]
+    gain = level / (sum(v * v for v in loud) / len(loud)) ** 0.5
+    start, generator = int(before * RATE), random.Random(3)
+    data = [generator.gauss(0, noise_level) for _ in range(start + len(samples) + int(after * RATE))]
+    for i, v in enumerate(samples):
+        data[start + i] += v * gain
+    return array.array('h', (max(-32768, min(32767, int(v))) for v in data)).tobytes()
+
+
+@unittest.skipUnless(listening.SileroVoiceActivityDetector, "pysilero-vad no está instalado")
+class ARealVoice(unittest.TestCase):
+    """Con la red de verdad y una voz sintética de Windows: el mismo resultado con cualquier micrófono."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.voice = spoken("maximizar ventana")
+        if not cls.voice:
+            raise unittest.SkipTest("no hay voz de Windows con la que probar")
+
+    def test_loud_or_soft_microphones(self):
+        for noise in (8, 60, 300, 1000):
+            found, _ = listen(mixed(self.voice, noise * 3, noise), complete=True, detector=None)
+            self.assertEqual(len(found), 1, f"ruido {noise}")
+            self.assertLess(found[0][0], 3.3, f"ruido {noise}: se perdió el principio")
+
+    def test_the_panel_sees_the_voice_arrive(self):
+        told = []
+        listen(mixed(self.voice, 900, 60), complete=True, told=told, detector=None)
+        self.assertGreater(max(level for _, state, level in told if state == 'hearing'), 0.5)
+
+    def test_noise_alone_is_not_a_phrase(self):
+        knocks = bytearray(sound(6, 200))
+        for second in (1, 2, 3, 4):
+            knocks[second * RATE * 2:second * RATE * 2 + 640] = sound(0.02, 6000)
+        self.assertEqual(listen(bytes(knocks), complete=True, detector=None)[0], [])
+        breath = sound(3, 200) + sound(0.7, 900) + sound(3, 200)
+        self.assertEqual(listen(breath, complete=True, detector=None)[0], [], "por volumen, un soplo es una frase")
+
+    def test_a_quiet_minute_does_not_put_it_to_sleep(self):
+        found, _ = listen(mixed(self.voice, 600, 200, before=60), complete=True, detector=None)
+        self.assertEqual(len(found), 1)
 
 
 class Server(http.server.BaseHTTPRequestHandler):
