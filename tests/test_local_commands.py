@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -32,7 +33,7 @@ def someone(language="pt-BR"):
         who = assistant(language)
         _made[language] = who, Vocabulary({key: rule for key, rule in who.commands.items() if key in who._command_handlers}, language)
     who, vocabulary = _made[language]
-    who.active, who.dictation_mode, who.button_mode, who._local = True, False, False, None
+    who.active, who.dictation_mode, who.button_mode, who._local, who._writer = True, False, False, None, None
     return who, vocabulary
 
 
@@ -58,7 +59,7 @@ class Engine:
 def local(closed=(None, 0.0), opened=None, language="pt-BR"):
     who, vocabulary = someone(language)
     return who, local_commands.LocalCommands(vocabulary, language, who._can_be_done_now, "local" if opened is not None else "sapi",
-                                             Engine(closed), Engine(opened) if opened is not None else None)
+                                             Engine(opened) if opened is not None else None, Engine(closed))
 
 
 class Phrases(unittest.TestCase):
@@ -177,11 +178,13 @@ class WhatIsAccepted(unittest.TestCase):
 
     def test_without_an_engine_the_other_goes_on(self):
         _, engine = local(closed=RuntimeError("no está"), opened="Nova aba")
-        self.assertEqual(engine.start(), {"closed": "no está"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            engine.start()
         self.assertTrue(engine.ready)
         self.assertTrue(engine.recognize(AUDIO).order)
         _, engine = local(closed=RuntimeError("no está"))
-        engine.start()
+        with contextlib.redirect_stdout(io.StringIO()):
+            engine.start()
         self.assertFalse(engine.ready)
 
 
@@ -237,25 +240,102 @@ class InTheAssistant(unittest.TestCase):
         self.assertTrue(condition())
 
     def test_changing_the_engine_by_voice(self):
-        """Mientras arranca el nuevo sigue el de antes; si no está instalado, también."""
-        self.who.running, self.who._engine = True, "google"
-        made, saved = [], []
+        """Mientras arranca el nuevo sigue el de antes; si no está instalado, también. Órdenes y dictado, por separado."""
+        who, saved, models = self.who, [], []
+        who.running, who._wanted, who._model = True, {}, None
+        installed = [False]
 
-        def make(vocabulary, language, is_order, engine):
-            made.append(mock.Mock(engine=engine, ready=engine == "sapi", **{"start.return_value": {}}))
-            return made[-1]
+        class Model(Engine):
+            def __init__(self, language):
+                super().__init__("nova aba" if installed[0] else RuntimeError("no hay modelo"))
+                models.append(self)
 
-        with mock.patch.object(local_commands, "LocalCommands", make), mock.patch.object(local_commands, "choose_engine", saved.append):
-            self.who._handle_command("reconhecimento Microsoft")
-            self.wait_for(lambda: self.who._local is not None and saved)
-            self.assertEqual((self.who._local.engine, saved), ("sapi", ["sapi"]))
-            self.who._handle_command("reconhecimento local")
-            self.wait_for(lambda: len(made) == 2 and made[1].start.called)
-            time.sleep(0.05)
-            self.assertEqual((self.who._local.engine, saved), ("sapi", ["sapi"]), "no estaba instalado")
-            self.who._handle_command("reconhecimento Google")
-            self.assertEqual((self.who._local, saved), (None, ["sapi", "google"]))
-            self.assertTrue(made[0].stop.called)
+        def make(vocabulary, language, is_order, engine, opened):
+            return mock.Mock(engine=engine, opened=opened, ready=True)
+
+        def say(phrase):
+            with contextlib.redirect_stdout(io.StringIO()):
+                who._handle_command(phrase)
+                for thread in threading.enumerate():
+                    if thread is not threading.current_thread() and "(start)" in thread.name:
+                        thread.join(5)
+            return who._local and who._local.engine, who._writer
+
+        with mock.patch.object(local_commands, "LocalCommands", make), mock.patch.object(local_commands, "OpenModel", Model), \
+                mock.patch.object(local_commands, "choose_engine", lambda engine, use=local_commands.COMMANDS: saved.append((use, engine))):
+            self.assertEqual(say("reconhecimento Microsoft"), ("sapi", None))
+            self.assertEqual(say("reconhecimento local"), ("sapi", None), "no hay modelo: sigue el de antes")
+            self.assertEqual(say("ditado local"), ("sapi", None))
+            self.assertEqual(saved, [("motor_comandos", "sapi")], "solo se guarda lo que funcionó")
+            installed[0] = True
+            self.assertEqual(say("ditado local"), ("sapi", models[-1]))
+            sapi = who._local
+            self.assertEqual(say("reconhecimento local"), ("local", models[-1]))
+            self.assertIs(who._local.opened, who._writer, "un solo modelo en memoria")
+            self.assertTrue(sapi.stop.called)
+            self.assertEqual(say("reconhecimento Google"), (None, models[-1]))
+            self.assertIsNotNone(who._model)
+            self.assertEqual(say("ditado Google"), (None, None))
+            self.assertIsNone(who._model, "ya no lo usa nadie")
+            self.assertEqual(saved[-2:], [("motor_comandos", "google"), ("motor_dictado", "google")])
+
+    def test_what_is_asked_while_another_starts_wins(self):
+        who, go = self.who, threading.Event()
+        who.running, who._wanted, who._model = True, {}, None
+
+        class Slow(Engine):
+            def start(self):
+                go.wait(5)
+
+        with mock.patch.object(local_commands, "OpenModel", lambda language: Slow("x")), mock.patch.object(local_commands, "choose_engine"):
+            who._use_engine("local", local_commands.DICTATION)
+            who._use_engine("google", local_commands.DICTATION)
+            go.set()
+            for thread in threading.enumerate():
+                if "(start)" in thread.name:
+                    thread.join(5)
+        self.assertIsNone(who._writer)
+
+
+class Dictating(unittest.TestCase):
+    """Con "ditado local" lo escribe el modelo del equipo; Google, solo si no pudo o si parece que se quiere salir."""
+
+    def setUp(self):
+        self.who, _ = someone()
+        self.who.speaker.without_own_voice = lambda audio, end: audio
+        self.who._exits = Vocabulary({key: self.who.commands[key] for key in self.who._WHILE_DICTATING}, "pt-BR")
+        self.addCleanup(self.who.__dict__.pop, "_recognize_audio", None)
+
+    def hear(self, model, google=""):
+        self.who.dictation_mode, self.who._writer = True, Engine(model)
+        self.who._recognize_audio = mock.Mock(return_value=("google", google))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.who._recognize_phrase(AUDIO, 0), self.who._recognize_audio.called
+
+    def test_the_voice_does_not_leave_the_computer(self):
+        self.assertEqual(self.hear("O relatório ficou pronto."), (("local", "o relatório ficou pronto"), False))
+        self.assertEqual(self.hear("Sair do ditado."), (("local", "Sair do ditado."), False))
+
+    def test_if_the_model_fails_google_answers(self):
+        for model in ("", OSError("murió")):
+            self.assertEqual(self.hear(model, "tudo bem"), (("google", "tudo bem"), True))
+
+    def test_almost_the_way_out(self):
+        self.assertEqual(self.hear("Sair do Ditave", "sair do ditado"), (("google", "sair do ditado"), True))
+        self.assertEqual(self.hear("Sair do Ditave", "sair do desastre"), (("local", "sair do ditado"), True))
+        self.assertEqual(self.hear("Sair do Ditave", ""), (("local", "sair do ditado"), True), "sin Internet también se sale")
+        self.assertEqual(self.hear("Sair do estado.", "sair do estado"), (("local", "sair do estado"), True))
+        for text in ("sair do trabalho", "fim do mês", "vou dormir", "modo de vida", "ele vai sair do estado amanhã"):
+            self.assertEqual(self.hear(text, "sair do ditado"), (("local", text), False))
+
+    def test_leaving_at_the_end_of_a_phrase(self):
+        written = []
+        self.who._dictate_text = written.append
+        self.addCleanup(self.who.__dict__.pop, "_dictate_text")
+        (_, text), _ = self.hear("Muito obrigado, sair do ditado.")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.who._handle_command(text)
+        self.assertEqual((written, self.who.dictation_mode), (["muito obrigado"], False))
 
 
 class TheChoice(unittest.TestCase):
@@ -281,6 +361,13 @@ class TheChoice(unittest.TestCase):
             self.assertEqual(after.count("motor_comandos"), 1)
             for line in before.split("\n"):
                 self.assertIn(line, after)
+
+    def test_commands_and_dictation_are_chosen_apart(self):
+        local_commands.choose_engine("sapi")
+        local_commands.choose_engine("local", local_commands.DICTATION)
+        self.assertEqual((local_commands.chosen_engine(), local_commands.chosen_engine(local_commands.DICTATION)), ("sapi", "local"))
+        local_commands.choose_engine("sapi", local_commands.DICTATION)
+        self.assertEqual(local_commands.chosen_engine(local_commands.DICTATION), "google", "la lista cerrada no sirve para dictar")
 
     def test_nonsense_is_google(self):
         local_commands.choose_engine("otro")

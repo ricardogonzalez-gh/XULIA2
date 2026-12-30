@@ -8,6 +8,9 @@ Se elige con `[general] motor_comandos` de %APPDATA%\\Xulia2\\config.ini, o por 
   local    texto libre con un modelo de sherpa-onnx, si está en %LOCALAPPDATA%\\Xulia2\\modelos\\<idioma>. La lista
            cerrada, si también está, ayuda con las palabras sueltas
 
+El dictado se elige aparte, con `motor_dictado` ("ditado local", "ditado Google"): `google`, o `local`, el mismo modelo de
+texto libre (ver local_dictation.py). La lista cerrada no sirve para dictar.
+
 Lo que aquí no queda claro sigue el camino de siempre, así que quitar un motor nunca deja a nadie sin órdenes.
 
 Una lista cerrada siempre contesta algo de la lista: una conversación también la toma por una orden. Por eso lleva
@@ -23,7 +26,9 @@ import subprocess
 import threading
 import time
 
-ENGINES = ("google", "sapi", "local")
+COMMANDS, DICTATION = "motor_comandos", "motor_dictado"
+ENGINES = {COMMANDS: ("google", "sapi", "local"), DICTATION: ("google", "local")}
+_VARIABLES = {COMMANDS: "XULIA2_MOTOR", DICTATION: "XULIA2_DICTADO"}
 RATE = 16000
 SURE = 0.7          # confianza con la que la lista cerrada decide sola
 SURE_NUMBER = 0.8   # un número: "sessenta" y "setenta" suenan casi igual y es otro botón
@@ -103,27 +108,27 @@ def numbers(language):
     return small + [one] + [over_one + number for number in small] + [two] + [over_two + number for number in small] + [three]
 
 
-def chosen_engine():
-    """XULIA2_MOTOR manda; si no, config.ini; por defecto, google."""
-    choice = os.environ.get("XULIA2_MOTOR")
+def chosen_engine(use=COMMANDS):
+    """La variable de entorno manda; si no, config.ini; por defecto, google."""
+    choice = os.environ.get(_VARIABLES[use])
     if not choice:
         try:
             config = configparser.ConfigParser()
             config.read(_CONFIG, encoding="utf-8")
-            choice = config.get("general", "motor_comandos", fallback="")
+            choice = config.get("general", use, fallback="")
         except Exception:
             choice = ""
     choice = (choice or "").strip().lower()
-    return choice if choice in ENGINES else "google"
+    return choice if choice in ENGINES[use] else "google"
 
 
-def choose_engine(engine):
+def choose_engine(engine, use=COMMANDS):
     """Lo guarda para la próxima vez. Cambia solo su línea de config.ini: configparser borraría los comentarios."""
-    line, text = f"motor_comandos = {engine}", ""
+    line, text = f"{use} = {engine}", ""
     if os.path.exists(_CONFIG):
         with open(_CONFIG, encoding="utf-8-sig") as file:
             text = file.read()
-    text, changed = re.subn(r"(?mi)^\s*motor_comandos\s*[=:].*$", line, text, count=1)
+    text, changed = re.subn(rf"(?mi)^\s*{use}\s*[=:].*$", line, text, count=1)
     if not changed:
         text, changed = re.subn(r"(?mi)^\[general\][ \t]*$", "[general]\n" + line, text, count=1)
     if not changed:
@@ -244,9 +249,6 @@ class OpenModel:
             encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"), tokens=os.path.join(self._folder, "tokens.txt"),
             num_threads=2, model_type="nemo_transducer")
 
-    def stop(self):
-        self._recognizer = None
-
     def text(self, data):
         import numpy
         stream = self._recognizer.create_stream()
@@ -265,28 +267,21 @@ class Guess:
 class LocalCommands:
     """Junta lo anterior. `is_order(texto)`: si lo es ahora mismo, según el modo en que esté el asistente."""
 
-    def __init__(self, vocabulary, language, is_order, engine, closed=None, opened=None):
-        self.vocabulary, self.engine, self._is_order = vocabulary, engine, is_order
-        self._closed = closed or (ClosedList(vocabulary.distinct + numbers(language), language) if engine != "google" else None)
-        self._opened = opened or (OpenModel(language) if engine == "local" else None)
+    def __init__(self, vocabulary, language, is_order, engine, opened=None, closed=None):
+        """`opened`: un OpenModel ya arrancado, que puede servir también para dictar; por eso no se para aquí."""
+        self.vocabulary, self.engine, self._is_order, self._opened = vocabulary, engine, is_order, opened
+        self._closed = closed or ClosedList(vocabulary.distinct + numbers(language), language)
 
     def start(self):
-        """Arranca los motores (tarda unos segundos). Devuelve los que no se pudieron, con el motivo."""
-        failed = {}
-        for name in ("_opened", "_closed"):
-            engine = getattr(self, name)
-            try:
-                if engine is not None:
-                    engine.start()
-            except Exception as exc:
-                failed[name.strip("_")] = str(exc)
-                setattr(self, name, None)
-        return failed
+        try:
+            self._closed.start()
+        except Exception as exc:
+            print("Reconocimiento local: sin lista cerrada:", exc)
+            self._closed = None
 
     def stop(self):
-        for engine in (self._closed, self._opened):
-            if engine is not None:
-                engine.stop()
+        if self._closed is not None:
+            self._closed.stop()
 
     @property
     def ready(self):
