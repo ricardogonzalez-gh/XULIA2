@@ -53,7 +53,7 @@ class PhraseDetector:
     def voiced(self, chunk, speaking):
         """Muchos micrófonos se bajan el volumen con la voz y se lo suben al callarse: el ruido se hunde y vuelve, y
         comparado solo con el fondo más reciente parecía que se seguía hablando casi 4 s. Por eso, para seguir en una
-        frase hay que superar también el fondo de antes de ella y una parte de la fuerza de la propia voz."""
+        frase hay que superar también una parte de la fuerza de la propia voz."""
         level = audioop.rms(chunk, self.width)
         self._levels.append(level)
         ordered = sorted(self._levels)
@@ -61,7 +61,7 @@ class PhraseDetector:
         self.loudness = level / max(background, self.MIN_LEVEL)
         if speaking:
             self._spoken += 1
-            limit = max(background, self._quiet) * self.KEEP
+            limit = background * self.KEEP
             phrase = sorted(list(self._levels)[-self._spoken:])
             if len(phrase) > self._loud:
                 limit = max(limit, phrase[-self._loud] * self.VOICE_PART)
