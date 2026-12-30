@@ -21,6 +21,7 @@ class _ThreadInfo(ctypes.Structure):
 user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_ThreadInfo)]
 IN_MENU = 0x4 | 0x8 | 0x10              # en un menú, en el del sistema, en uno del botón derecho
 CLASSIC = "#32768"
+STYLE, CAPTION = -16, 0x00C00000
 START_MENU = ('startmenuexperiencehost', 'searchhost')
 CLOSING_SECONDS = 0.3                   # lo que se espera a que un nivel se cierre antes de pulsar otra vez
 UIA_TIMEOUT_MS = 1000                   # "cancelar" también es el freno: un programa colgado no puede retenerlo
@@ -48,6 +49,8 @@ class _Drawn:
         """Las ventanas sueltas que son menús: una por nivel."""
         found = []
         for loose in nb.loose_windows(self._window):
+            if nb.user32.GetWindowLongW(loose, STYLE) & CAPTION == CAPTION:
+                continue    # un cuadro u otra ventana: su barra de título lleva dentro el menú del sistema, siempre
             try:
                 if self._uia.ElementFromHandle(loose).FindFirst(self._uc.TreeScope_Subtree, self._option):
                     found.append(loose)
