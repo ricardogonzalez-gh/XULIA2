@@ -185,6 +185,11 @@ class MicrophoneThatChangesItsVolume(unittest.TestCase):
         self.assertAlmostEqual(found[0][1], 3.8, delta=0.12)
         self.assertLess(found[0][2] - found[0][1], 0.85)
 
+    def test_the_same_with_a_weak_voice(self):
+        found, asked = listen(sound(3, 60) + voice(0.8, 300) + sound(0.5, 15) + sound(6, 60), complete=True)
+        self.assertEqual((len(found), asked), (1, 1))
+        self.assertLess(found[0][2], 3.8 + 1.0)
+
     def test_a_noise_gate_that_opens_with_the_voice(self):
         found, _ = listen(sound(3, 8) + voice(0.8) + sound(6, 80), complete=True)
         self.assertEqual(len(found), 1)

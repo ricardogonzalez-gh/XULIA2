@@ -31,7 +31,7 @@ def make_assistant():
     assistant.grid = xulia2.GridOverlay()
     assistant.grid.configure_tk(Queue(), lambda: None)
     assistant.messages, assistant.moves, assistant.written = [], [], []
-    assistant.notify = lambda message, toast=True: assistant.messages.append(message)
+    assistant.notify = lambda message, toast=True, failed=None: assistant.messages.append(message)
     assistant._update_tray_icon = lambda: None
     assistant._dictate_text = assistant.written.append
     return assistant

@@ -39,7 +39,7 @@ except Exception:
 import traceback
 import unicodedata
 from collections import OrderedDict
-from status_panel import (StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
+from status_panel import (FAILURES, StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
 from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_title
@@ -1066,13 +1066,15 @@ class VoiceControlAssistant:
             dictation=getattr(self, 'dictation_mode', False),
             spell=getattr(self, 'spell_mode', False),
             accent=bool(getattr(self, 'pending_accent', None)),
+            scroll=bool(self._scroller.direction),
+            no_mic=getattr(self, '_mic_failed', False),
         )
         # fichas por orden de importancia: lo que sigue "armado" y afectará a lo próximo que se haga
         chips = []
         if self._armed_repeat():
             chips.append(("×%d" % self._pending_repeat, True, PANEL_AMARILLO))
         if self._scroller.direction:
-            chips.append((texts_for(self.language)['scroll'] + {'up': " ↑", 'down': " ↓"}[self._scroller.direction], True, PANEL_AMARILLO))
+            chips.append(({'up': "↑", 'down': "↓"}[self._scroller.direction], True, PANEL_AMARILLO))
         if getattr(self, 'mouse_direction', None):
             chips.append((texts_for(self.language)['mouse'], True, PANEL_AMARILLO))
         for flag, label in (('_ctrl_down', 'Ctrl'), ('_alt_down', 'Alt'), ('_altgr_down', 'AltGr')):
@@ -1090,7 +1092,7 @@ class VoiceControlAssistant:
         heard_time, heard, verdict = last if last else (0.0, '', None)
         listener = getattr(self, '_listener', None)
         return PanelState(mode, self.language, heard, heard_time, verdict, chips,
-                          listener.now() if listener else (None, 0.0))
+                          listener.now() if listener else (None, 0.0), bool(getattr(self, '_google_down_until', 0)))
 
     def _update_tray_icon(self):
         if self.icon is not None:
@@ -1106,9 +1108,15 @@ class VoiceControlAssistant:
                 color = (220, 20, 20, 255) if self.dictation_mode else (20, 100, 220, 255)
             self.icon.icon = self._create_icon_image(color)
 
-    def notify(self, message: str, toast: bool = True):
+    _outcome = None
+
+    def notify(self, message: str, toast: bool = True, failed=None):
+        """Aviso. Con el panel a la vista no sale el globo de Windows: tapa la pantalla, suena y repite lo que el panel
+        ya dice. `failed`: el comando no hizo lo que se pidió, y el panel lo cuenta ('failed', 'not_found'...)."""
         print(f"Xulia2: {message}")
-        if not toast:
+        if failed:
+            self._outcome = failed
+        if not toast or getattr(self, 'status_panel', None) is not None:
             return
 
         # Only attempt GUI toasts if we have a tray icon (running in GUI mode)
@@ -1692,7 +1700,7 @@ class VoiceControlAssistant:
             self.help_sheet.hide()
             return None
         self._obey(text)
-        refused = self._panel_last and self._panel_last[0] >= started and self._panel_last[2] in ('refused', 'failed')
+        refused = self._panel_last and self._panel_last[0] >= started and self._panel_last[2] in FAILURES
         if self.help_sheet.shown == shown and not refused:
             self.help_sheet.hide()
 
@@ -1730,15 +1738,10 @@ class VoiceControlAssistant:
                 return
         # Dictando solo valen estos comandos, y diciendo solo eso: en medio de una frase son texto
         if getattr(self, 'dictation_mode', False):
-            for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
-                self._command_handlers[key](match, phrase, phrase.lower())
-                return
-            leave = self._leaves_dictation(stripped)
-            if leave is not None:
-                self._dictate_text(stripped[:leave])
-                self._command_handlers['dictation_off'](None, stripped, normalized)
-                return
-            self._dictate_text(stripped)
+            self._outcome = None
+            self._obey_dictating(text, stripped, normalized)
+            if self._outcome:
+                self._panel_last = (time.time(), '', self._outcome)     # nunca lo dictado: solo que no se pudo
             return
         spelling = getattr(self, 'spell_mode', False)
         keys = self._spell_keys() if spelling else None
@@ -1761,6 +1764,15 @@ class VoiceControlAssistant:
             return
         self._handle_generic_mouse_commands(normalized)
 
+    def _obey_dictating(self, text, stripped, normalized):
+        for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+            self._command_handlers[key](match, phrase, phrase.lower())
+            return
+        leave = self._leaves_dictation(stripped)
+        self._dictate_text(stripped if leave is None else stripped[:leave])
+        if leave is not None:
+            self._command_handlers['dictation_off'](None, stripped, normalized)
+
     # se dicen dictando; cualquier otra cosa se escribe
     _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
                         'hide_help', 'help')
@@ -1778,7 +1790,7 @@ class VoiceControlAssistant:
     def _run_command(self, key, match, phrase, heard):
         """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
         print(f"Comando reconocido: key='{key}' text='{heard}'")
-        self._panel_last = (time.time(), heard, None)
+        self._panel_last, self._outcome = (time.time(), heard, None), None
         if key == 'enter' and self._dictated:
             self._dictated = (self._dictated[0], self._dictated[1] + "\n")
         try:
@@ -1790,7 +1802,7 @@ class VoiceControlAssistant:
             return None
         if not handled:
             return False
-        self._panel_last = (time.time(), heard, 'failed' if handled == 'failed' else 'done')
+        self._panel_last = (time.time(), heard, self._outcome or ('failed' if handled == 'failed' else 'done'))
         # "una mayúscula" vale para lo siguiente que se haga
         if getattr(self, '_single_shift', False) and key != 'una_mayuscula' and not getattr(self, 'spell_mode', False):
             try:
@@ -1832,7 +1844,7 @@ class VoiceControlAssistant:
             if piece == dictation.INTRO:
                 pyautogui.press('enter')
             elif not self._paste_text(piece, settle=0.12):
-                self.notify('No se pudo escribir lo dictado')
+                self.notify('No se pudo escribir lo dictado', failed='failed')
                 return
         written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
         self._dictated = (place, ((before or "") + written)[-self.BEFORE_CURSOR:])
@@ -1959,10 +1971,10 @@ class VoiceControlAssistant:
     def _correct_last_phrase(self):
         # Only allowed in dictation mode
         if not getattr(self, 'dictation_mode', False):
-            self.notify('El comando solo funciona en modo dictado')
+            self.notify('El comando solo funciona en modo dictado', failed='failed')
             return
         if not self.last_phrases:
-            self.notify("No hay frase para corregir")
+            self.notify("No hay frase para corregir", failed='failed')
             return
         # peek the last phrase (do not remove yet) and open correction UI
         try:
@@ -1985,7 +1997,7 @@ class VoiceControlAssistant:
 
     def _delete_last_phrase(self):
         if not self.last_phrases:
-            self.notify('No hay frase dictada para borrar')
+            self.notify('No hay frase dictada para borrar', failed='failed')
             return False
         try:
             last = self.last_phrases[-1]
@@ -1998,7 +2010,7 @@ class VoiceControlAssistant:
                     time.sleep(0.05)
                 # Windows puede negar el cambio de ventana: borrar entonces destruiría texto de OTRA ventana
                 if user32.GetForegroundWindow() != hwnd:
-                    self.notify('No se borró: la ventana donde se dictó no está delante')
+                    self.notify('No se borró: la ventana donde se dictó no está delante', failed='failed')
                     return False
             self.last_phrases.pop()
             pyautogui.press('backspace', presses=len(phrase_text), interval=0.01)
@@ -2008,7 +2020,7 @@ class VoiceControlAssistant:
             return True
         except Exception as exc:
             print('Error al borrar última frase:', exc)
-            self.notify('No se pudo borrar la última frase')
+            self.notify('No se pudo borrar la última frase', failed='failed')
             return False
 
     def _select_previous_word(self, match, text, normalized):
@@ -2145,11 +2157,11 @@ class VoiceControlAssistant:
 
     def _move_to_grid_position(self, position):
         if not 1 <= position <= 9:
-            self.notify("La posición va de 1 a 9")
+            self.notify("La posición va de 1 a 9", failed='failed')
             return True
         cell = self.grid.selected
         if not (self.grid.visible and cell):
-            self.notify("Primero di «casilla N»")
+            self.notify("Primero di «casilla N»", failed='failed')
             return True
         x, y = self.grid.sub_center(cell, position)
         try:
@@ -2925,7 +2937,7 @@ class VoiceControlAssistant:
             except Exception:
                 data = None
             if data is None:
-                self.notify('Nada copiado')
+                self.notify('Nada copiado', failed='failed')
                 return True
             self.clipboard_slots[idx] = data
             self.notify(f'Copiado en ranura {idx+1}', toast=False)
@@ -2958,7 +2970,7 @@ class VoiceControlAssistant:
             except Exception:
                 data = None
             if data is None:
-                self.notify('Nada cortado')
+                self.notify('Nada cortado', failed='failed')
                 return True
             self.clipboard_slots[idx] = data
             self.notify(f'Cortado en ranura {idx+1}', toast=False)
@@ -2984,7 +2996,7 @@ class VoiceControlAssistant:
             idx = self._parse_slot_token(slot_token)
             data = self.clipboard_slots[idx]
             if data is None:
-                self.notify(f'Ranura {idx+1} vacía')
+                self.notify(f'Ranura {idx+1} vacía', failed='failed')
                 return True
             # Save current clipboard and replace with slot content
             try:
@@ -3024,7 +3036,7 @@ class VoiceControlAssistant:
             if count:
                 self.notify("Di el número para hacer clic (por ejemplo «doce» o «número doce»)  ·  los números vuelven para el siguiente  ·  «cancelar» sale")
             else:
-                self.notify("No encontré botones: " + (self.numbered_buttons.reason or "sin motivo"))
+                self.notify("No encontré botones: " + (self.numbered_buttons.reason or "sin motivo"), failed='no_buttons')
                 self._say('no_buttons')
             return True
         except Exception as exc:
@@ -3148,19 +3160,19 @@ class VoiceControlAssistant:
             if name:
                 pyautogui.click()
             else:
-                self.notify("No se detectó nombre de botón")
+                self.notify("No se detectó nombre de botón", failed='failed')
             return True
         status, detail = click_by_name(name)
         if status == "clicked":
             self.notify(f"Clic en «{name}»", toast=False)
         elif status == "none":
-            self.notify(f"No encontré «{name}» en esta ventana")
+            self.notify(f"No encontré «{name}» en esta ventana", failed='not_found')
         elif status == "ambiguous":
-            self.notify(f"Hay {detail} elementos llamados «{name}»: di «botones» y elige por número")
+            self.notify(f"Hay {detail} elementos llamados «{name}»: di «botones» y elige por número", failed='several')
         elif status == "incomplete":
-            self.notify(f"La ventana es muy grande para buscar «{name}» con seguridad: di «botones» y elige por número")
+            self.notify(f"La ventana es muy grande para buscar «{name}» con seguridad: di «botones» y elige por número", failed='not_found')
         else:
-            self.notify(f"No pude hacer clic en «{name}»: {detail}")
+            self.notify(f"No pude hacer clic en «{name}»: {detail}", failed='failed')
         return True
 
     def _handle_named_button(self, match, text, normalized):

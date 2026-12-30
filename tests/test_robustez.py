@@ -43,7 +43,7 @@ def make_assistant():
     assistant.last_phrases = []
     assistant.grid = mock.Mock(visible=False)
     assistant.messages = []
-    assistant.notify = lambda message, toast=True: assistant.messages.append(message)
+    assistant.notify = lambda message, toast=True, failed=None: assistant.messages.append(message)
     return assistant
 
 
