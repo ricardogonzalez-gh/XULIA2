@@ -202,9 +202,19 @@ class Spoken(unittest.TestCase):
     def test_the_panel_tells_the_page_is_moving(self):
         who = assistant()
         self.say(who, "rolar para baixo")
-        chips = [chip[0] for chip in who._panel_state().chips]
-        self.assertEqual(chips, [status_panel.texts_for("pt-BR")["scroll"] + " ↓"])
-        who._scroller.stop()
+        state = who._panel_state()
+        self.assertEqual((state.mode, [chip[0] for chip in state.chips]), ("scroll", ["↓"]))
+        self.assertTrue(status_panel.hint_visible(state.mode, 1, False), "cómo pararla se dice al empezar")
+        self.say(who, "parar rolagem")
+        self.assertEqual(who._panel_state().mode, "command")
+
+    def test_one_page_with_the_words_people_use(self):
+        for language, down, up in (("pt-BR", ("página abaixo", "descer tela", "página seguinte"), ("página acima", "subir tela", "página anterior")),
+                                   ("es-ES", ("página abajo", "siguiente página"), ("página arriba", "anterior página"))):
+            who = assistant(language)
+            with mock.patch.object(xulia2.pyautogui, "press") as press:
+                self.say(who, *down, *up)
+            self.assertEqual([call.args[0] for call in press.call_args_list], ["pagedown"] * len(down) + ["pageup"] * len(up))
 
     def test_symbols_with_the_names_of_1_5(self):
         who = assistant()

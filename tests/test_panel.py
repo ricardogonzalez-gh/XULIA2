@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
@@ -129,6 +130,20 @@ class Drawing(unittest.TestCase):
             (_, main, _, _, main_color), _ = self.drawn(heard='copiar', verdict=verdict)
             self.assertEqual((main, main_color), ('“copiar”', color))
 
+    def test_a_button_that_is_not_there_is_not_shown_as_done(self):
+        for verdict, says in (('not_found', 'não achei'), ('several', 'há vários: diga «mostrar botões»'), ('no_buttons', 'nada para numerar')):
+            (_, _, status, color, main_color), _ = self.drawn(heard='botão salvar', verdict=verdict)
+            self.assertEqual((status, color, main_color), (says, panel.RECHAZO, panel.BLANCO))
+
+    def test_without_microphone_it_says_so(self):
+        (name, main, status, color, *_), options = self.drawn(mode='no_mic', listening=('hearing', 1))
+        self.assertEqual((name, main, status, color), ('SEM MICROFONE', 'não ouço você', 'tentando de novo', panel.RECHAZO))
+        self.assertTrue(options['asleep'])
+
+    def test_without_internet_it_says_so(self):
+        (_, _, status, *_), options = self.drawn(offline=True)
+        self.assertEqual((status, options['dot']), ('sem internet', panel.AMARILLO))
+
     def test_what_is_dictated_is_not_drawn(self):
         for voice in (None, 'hearing', 'thinking'):
             args, _ = self.drawn(mode='dictation', heard='texto privado', verdict='done', listening=(voice, 0.5))
@@ -147,6 +162,54 @@ class Drawing(unittest.TestCase):
         border = tuple(int(panel.BORDE[i:i + 2], 16) for i in (1, 3, 5))
         for point in ((0, 22), (391, 22), (196, 0), (196, 43)):
             self.assertLess(max(abs(a - b) for a, b in zip(image.getpixel(point), border)), 25, point)
+
+
+class Notices(unittest.TestCase):
+    """Con el panel a la vista no salen globos de Windows, y lo que solo decía el globo lo dice el panel."""
+
+    def assistant(self, with_panel=True):
+        who = make_assistant('pt-BR')
+        who.active, who.silenced_until, who.dictation_mode, who.spell_mode, who.button_mode = True, 0, False, False, False
+        who._pending_repeat = who._panel_last = who._correction_window = who.pending_accent = who.mouse_direction = None
+        who.grid, who.speaker, who.icon, who.toaster = mock.Mock(visible=False), mock.Mock(), mock.Mock(), mock.Mock()
+        who.status_panel, who._scroller = object() if with_panel else None, mock.Mock(direction=None)
+        who.last_phrases = []
+        return who
+
+    def say(self, who, phrase):
+        with contextlib.redirect_stdout(io.StringIO()):
+            who._handle_command(phrase)
+        return who._panel_last
+
+    def test_the_balloon_is_only_for_those_without_a_panel(self):
+        for with_panel in (True, False):
+            who = self.assistant(with_panel)
+            with contextlib.redirect_stdout(io.StringIO()):
+                who.notify('Modo dictado activado')
+            self.assertEqual(who.toaster.show_toast.called, not with_panel)
+
+    def test_why_a_click_by_name_failed(self):
+        for answer, verdict in ((('clicked', None), 'done'), (('none', None), 'not_found'), (('ambiguous', 3), 'several'), (('error', 'x'), 'failed')):
+            who = self.assistant()
+            with mock.patch.object(xulia2, 'click_by_name', return_value=answer):
+                self.assertEqual(self.say(who, 'botão salvar')[1:], ('botão salvar', verdict))
+
+    def test_dictation_that_was_not_written(self):
+        who = self.assistant()
+        who.dictation_mode = True
+        who._dictate_text = lambda text: who.notify('No se pudo escribir lo dictado', failed='failed')
+        self.assertEqual(self.say(who, 'texto privado')[1:], ('', 'failed'))
+        self.assertTrue(panel.PanelState('dictation', 'pt-BR', '', 100, 'failed').fresh(101), 'y se ve en el panel')
+        who._dictate_text = lambda text: None
+        who._panel_last = None
+        self.assertIsNone(self.say(who, 'texto privado'), 'lo dictado no pasa por el panel')
+
+    def test_the_failure_of_one_command_is_not_blamed_on_the_next(self):
+        who = self.assistant()
+        with mock.patch.object(xulia2, 'click_by_name', return_value=('none', None)):
+            self.say(who, 'botão salvar')
+        with mock.patch.object(xulia2.pyautogui, 'press'):
+            self.assertEqual(self.say(who, 'página abaixo')[2], 'done')
 
 
 class Place(unittest.TestCase):

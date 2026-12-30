@@ -141,7 +141,7 @@ class Writing(unittest.TestCase):
         self.who._paste_text = lambda text, settle=0: False
         self.who._dictate_text("tudo certo")
         self.assertEqual((self.who.last_phrases, self.who._dictated), ([], None))
-        self.who.notify.assert_called_once_with("No se pudo escribir lo dictado")
+        self.who.notify.assert_called_once_with("No se pudo escribir lo dictado", failed="failed")
 
     def test_correcting_keeps_the_space_before_the_phrase(self):
         self.document = "Oi,"

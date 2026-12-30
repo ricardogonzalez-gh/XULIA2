@@ -36,25 +36,47 @@ class PhraseDetector:
     KEEP = 1.5          # ...y para que siga (el final de las palabras es más débil que el comienzo)
     MIN_LEVEL = 25      # por debajo de esto es silencio aunque el fondo sea cero
     START_CHUNKS = 2    # trozos seguidos con voz: uno solo es un golpe o un clic
+    VOICE_PART = 0.2    # parte de la fuerza de la voz por debajo de la cual ya nadie habla
+    LOUD_SECONDS = 0.12 # la fuerza de la voz es la que se alcanza al menos este rato: un golpe no cuenta
+    FORGET = 4.0        # s en los que se olvida la mitad de un fondo que ya no se oye
 
     def __init__(self, sample_rate, sample_width, chunk):
         self.width = sample_width
         self.seconds = chunk / float(sample_rate)
         self._levels = collections.deque(maxlen=max(8, int(self.WINDOW / self.seconds)))
-        self._run = 0
+        self._loud = max(2, int(self.LOUD_SECONDS / self.seconds))
+        self._run = self._spoken = 0
+        self._quiet = 0         # el fondo fuera de las frases
+        self._forget = 0.5 ** (self.seconds / self.FORGET)
         self.loudness = 0.0     # veces el fondo: lo fuerte que llega la voz
 
     def voiced(self, chunk, speaking):
+        """Muchos micrófonos se bajan el volumen con la voz y se lo suben al callarse: el ruido se hunde y vuelve, y
+        comparado solo con el fondo más reciente parecía que se seguía hablando casi 4 s. Por eso, para seguir en una
+        frase hay que superar también una parte de la fuerza de la propia voz."""
         level = audioop.rms(chunk, self.width)
         self._levels.append(level)
         ordered = sorted(self._levels)
         background = ordered[len(ordered) // 10]    # hasta en una frase sin pausas hay trozos casi callados
         self.loudness = level / max(background, self.MIN_LEVEL)
-        if level <= max(self.MIN_LEVEL, background * (self.KEEP if speaking else self.START)):
+        if speaking:
+            self._spoken += 1
+            limit = background * self.KEEP
+            phrase = sorted(list(self._levels)[-self._spoken:])
+            if len(phrase) > self._loud:
+                limit = max(limit, phrase[-self._loud] * self.VOICE_PART)
+        else:
+            if self._spoken:        # acaba de terminar una frase: lo que suena ahora es el fondo
+                last = sorted(list(self._levels)[-self._loud * 3:])
+                self._quiet, self._spoken = max(self._quiet, last[len(last) // 2]), 0
+            self._quiet = max(background, self._quiet * self._forget)
+            limit = self._quiet * self.START
+        if level <= max(self.MIN_LEVEL, limit):
             self._run = 0
             return False
         self._run += 1
-        return speaking or self._run >= self.START_CHUNKS
+        # también para seguir: un solo trozo suelto en medio del silencio es un ruido
+        return self._run >= self.START_CHUNKS
 
 
 class Phrase:

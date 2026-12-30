@@ -35,7 +35,7 @@ DICA_T1, DICA_T2 = "#F2F4F8", "#9FB4D4"
 MARGEN = 14                # de la esquina inferior izquierda del área de trabajo
 DICA_PAD_X, DICA_PAD_Y, DICA_RADIO = 22, 12, 14
 
-PERSISTENT_HINTS = {'inactive', 'paused', 'accent'}
+PERSISTENT_HINTS = {'inactive', 'paused', 'accent', 'no_mic'}
 HINT_SECONDS = 8           # segundos de la dica al entrar en un modo; se va antes si ya se dijo algo
 HINT_SECONDS_BY_MODE = {'buttons': 3, 'grid': 0}   # tapan números; la rejilla lleva su propia leyenda
 LAST_SECONDS = 4         # cuánto se queda "lo último que se oyó" antes de volver al texto de reposo
@@ -55,11 +55,15 @@ TEXTS = {
                  "«cancelar» para cerrarla", "di «casilla N»"),
         'buttons': ("BOTONES", "Di el número para hacer clic (por ejemplo «doce» o «número doce»)",
                     "los números vuelven para el siguiente · «cancelar» sale", "di el número"),
+        'scroll': ("DESPLAZANDO", "La página se desplaza sola", "«parar desplazamiento» para pararla", "di «parar desplazamiento»"),
+        'no_mic': ("SIN MICRÓFONO", "No te oigo: el micrófono no responde", "Lo intento de nuevo sin que hagas nada", "no te oigo"),
         'inactive': ("DORMIDA", "No ejecuto comandos", "Di «xulia despertar» para volver", "di «xulia despertar»"),
         'paused': ("EN PAUSA", "Silencio temporal", "Después quedará dormida: di «xulia despertar»", "en pausa"),
-        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN", 'scroll': "PÁGINA",
+        'listening': "escuchando", 'done': "hecho", 'refused': "no entendí", 'repeat': "no entendí: repite", 'failed': "no se pudo", 'dictating': "dictando", 'mouse': "RATÓN",
+        'not_found': "no lo encuentro", 'several': "hay varios: di «mostrar botones»", 'no_buttons': "nada que numerar", 'offline': "sin internet",
+        'not_written': "no se hizo: repite",
         'hearing': "te escucho", 'thinking': "entendiendo", 'wait': "un momento…",
-        'inactive_state': "no obedezco", 'paused_state': "en pausa",
+        'inactive_state': "no obedezco", 'no_mic_state': "reintentando", 'paused_state': "en pausa",
     },
     'pt': {
         'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer", "«modo ditado» para escrever · «mostrar botões» ou «grade» para clicar", "pode falar"),
@@ -72,14 +76,20 @@ TEXTS = {
                  "«cancelar» para fechá-la", "diga «célula N»"),
         'buttons': ("BOTÕES", "Diga o número para clicar (por exemplo «doze» ou «número doze»)",
                     "os números voltam para o próximo · «cancelar» sai", "diga o número"),
+        'scroll': ("ROLANDO", "A página está rolando sozinha", "«parar rolagem» para parar", "diga «parar rolagem»"),
+        'no_mic': ("SEM MICROFONE", "Não ouço você: o microfone não responde", "Tento de novo sem você fazer nada", "não ouço você"),
         'inactive': ("DORMINDO", "Não executo comandos", "Diga «xulia acordar» para voltar", "diga «xulia acordar»"),
         'paused': ("EM PAUSA", "Silêncio temporário", "Depois fica dormindo: diga «xulia acordar»", "em pausa"),
-        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE", 'scroll': "ROLANDO",
+        'listening': "ouvindo", 'done': "feito", 'refused': "não entendi", 'repeat': "não entendi: repita", 'failed': "não consegui", 'dictating': "ditando", 'mouse': "MOUSE",
+        'not_found': "não achei", 'several': "há vários: diga «mostrar botões»", 'no_buttons': "nada para numerar", 'offline': "sem internet",
+        'not_written': "não foi feito: repita",
         'hearing': "ouvindo você", 'thinking': "entendendo", 'wait': "um instante…",
-        'inactive_state': "não obedeço", 'paused_state': "em pausa",
+        'inactive_state': "não obedeço", 'no_mic_state': "tentando de novo", 'paused_state': "em pausa",
     },
 }
-MODES = ('command', 'dictation', 'spell', 'accent', 'grid', 'buttons', 'inactive', 'paused')
+MODES = ('command', 'dictation', 'spell', 'accent', 'grid', 'buttons', 'scroll', 'inactive', 'paused', 'no_mic')
+DEAF = ('inactive', 'paused', 'no_mic')      # el micrófono sale tachado
+FAILURES = ('refused', 'failed', 'not_found', 'several', 'no_buttons')
 
 _GWL_EXSTYLE = -20
 _WS_EX_LAYERED, _WS_EX_TRANSPARENT, _WS_EX_TOOLWINDOW, _WS_EX_NOACTIVATE = 0x00080000, 0x00000020, 0x00000080, 0x08000000
@@ -100,8 +110,10 @@ def panel_enabled():
         return True
 
 
-def mode_from_state(active, paused, grid, buttons, dictation, spell, accent):
+def mode_from_state(active, paused, grid, buttons, dictation, spell, accent, scroll=False, no_mic=False):
     """Modo que debe mostrar el panel; la prioridad es de arriba abajo."""
+    if no_mic:
+        return 'no_mic'
     if not active:
         return 'paused' if paused else 'inactive'
     if grid:
@@ -114,6 +126,8 @@ def mode_from_state(active, paused, grid, buttons, dictation, spell, accent):
         return 'spell'
     if accent:
         return 'accent'
+    if scroll:
+        return 'scroll'
     return 'command'
 
 
@@ -124,7 +138,7 @@ def texts_for(language):
 
 def signal_for(mode, verdict):
     """Señal del panel: 'listening' (verde), 'alert' (amarillo) o 'error' (rojo)."""
-    if mode == 'inactive' or verdict in ('refused', 'failed'):
+    if mode in ('inactive', 'no_mic') or verdict in FAILURES:
         return 'error'
     if mode in ('paused', 'accent'):
         return 'alert'
@@ -198,21 +212,22 @@ class PanelState:
     """Lo que el panel muestra; lo arma XULIA2 (`_panel_state`)."""
 
     def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None,
-                 listening=(None, 0.0)):
+                 listening=(None, 0.0), offline=False):
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
         # (None | 'hearing' | 'thinking', nivel de la voz 0-1): que se vea que la voz llegó, para no repetir
-        self.voice, level = listening if mode not in ('inactive', 'paused') else (None, 0.0)
+        self.voice, level = listening if mode not in DEAF else (None, 0.0)
+        self.offline = offline
         self.level = round(level * LEVELS) / LEVELS if self.voice == 'hearing' else 0.0
 
     def fresh(self, now):
-        """¿Aún se muestra lo último? Sin texto, solo si hay que decir que no se entendió."""
-        return (bool(self.heard) or self.verdict == 'refused') and (now - self.heard_time) < LAST_SECONDS
+        """¿Aún se muestra lo último? Sin texto, solo si hay que decir que algo salió mal."""
+        return (bool(self.heard) or self.verdict in FAILURES) and (now - self.heard_time) < LAST_SECONDS
 
     def key(self, now):
         fresh = self.fresh(now)
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
-                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level)
+                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.offline)
 
 
 class _Card:
@@ -341,7 +356,8 @@ class StatusPanel:
         heard = state.heard if fresh else ''
         verdict = state.verdict if fresh else None
         if fresh and not heard:
-            rest = t['repeat']      # también dictando: ahí perder una frase es perder texto
+            # también dictando: ahí perder una frase es perder texto
+            rest = t['repeat'] if verdict == 'refused' else t['not_written']
         x, y, width = spot
         image = self._draw_panel(t, state, name, rest, heard, verdict, width)
         self._picture = tk.PhotoImage(master=self._panel.win, data=panel_art.for_window(image))
@@ -356,7 +372,7 @@ class StatusPanel:
             self._hint.hide()
 
     def _draw_panel(self, t, state, name, rest, heard, verdict, width):
-        signal, asleep = signal_for(state.mode, verdict), state.mode in ('inactive', 'paused')
+        signal, asleep = signal_for(state.mode, verdict), state.mode in DEAF
         thinking = state.voice == 'thinking'
         text, quoted = main_line('' if thinking else heard, t['wait'] if thinking else rest, state.mode == 'dictation')
         if asleep:
@@ -365,12 +381,14 @@ class StatusPanel:
             status = t[state.voice]
         elif verdict:
             status = t[verdict]
+        elif state.offline:
+            status = t['offline']
         else:
             status = t['dictating' if state.mode == 'dictation' else 'listening']
         color = RECHAZO if asleep else ESCUCHANDO if state.voice else signal_color(signal)
         return panel_art.draw(name, "“" + text + "”" if quoted else text, status, color,
-                              AMARILLO if quoted and verdict not in ('refused', 'failed') else BLANCO,
-                              dot=AMARILLO if thinking else None, chips=state.chips, level=state.level, asleep=asleep,
+                              AMARILLO if quoted and verdict not in FAILURES else BLANCO,
+                              dot=AMARILLO if thinking or status == t['offline'] else None, chips=state.chips, level=state.level, asleep=asleep,
                               alert=asleep or signal == 'alert', width=width / self._scale, scale=self._scale)
 
     def _draw_hint(self, lines, panel_x, panel_y, screen_width):
