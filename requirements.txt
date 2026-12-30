@@ -6,6 +6,8 @@
 # --- XULIA2: control por voz ---
 SpeechRecognition==3.17.0
 PyAudio==0.2.14
+# detector de voz (Silero VAD), sin Internet; si falta, se escucha por volumen
+pysilero-vad==3.4.1
 vosk==0.3.45
 PyAutoGUI==0.9.54
 pyperclip==1.11.0
