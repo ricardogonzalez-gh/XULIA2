@@ -80,6 +80,14 @@ class _Page:
             self.written += " " + symbol
 
 
+def has_orders(phrase, rules, literal="literal"):
+    """¿Se dijo algún signo o alguna tecla, y no solo palabras?"""
+    pieces = _pieces(phrase, rules, literal, True)
+    if any(output is None for _, output in pieces):
+        pieces = _pieces(phrase, rules, literal, False)
+    return any(output is not None for _, output in pieces) or bool(re.search(rf"\b{re.escape(literal)}\b", phrase, re.I))
+
+
 def compose(phrase, rules, before=None, literal="literal"):
     """Lo que hay que escribir: una lista de textos y, donde toque pulsar la tecla, INTRO.
 

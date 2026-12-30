@@ -119,6 +119,11 @@ class Vocabulary:
     def alike(self, one, other):
         return distance(sound(one, self.language), sound(other, self.language))
 
+    def nearest(self, text):
+        """(distancia, frase) de la que más se parece, por lejos que esté."""
+        heard = sound(text, self.language)
+        return min((distance(heard, candidate), phrase) for candidate, phrase in self._sounds)
+
     def closest(self, text):
         """La orden a la que suena `text`, o None si ninguna está cerca, si hay dos parecidas o si es cara de equivocar."""
         heard = sound(text, self.language)

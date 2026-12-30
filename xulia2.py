@@ -47,6 +47,7 @@ from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
 import local_commands
+import local_dictation
 from vocabulary import Vocabulary
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
@@ -477,7 +478,8 @@ class VoiceControlAssistant:
         self.command_queue = Queue()
         self.icon = None
         self.running = True
-        self._use_engine(local_commands.chosen_engine())
+        for use in (local_commands.COMMANDS, local_commands.DICTATION):
+            self._use_engine(local_commands.chosen_engine(use), use)
         # Correction dialog GUI thread state
         self._tk_queue = Queue()
         # Modo botones numerados: la ventana de números vive en el hilo de Tk (por _tk_queue).
@@ -828,6 +830,7 @@ class VoiceControlAssistant:
             "cancelar": lambda m, t, n: self._cancel(),
             "salir_xulia": lambda m, t, n: self._leave(),
             "motor_comandos": lambda m, t, n: self._change_engine(m.lastgroup),
+            "motor_dictado": lambda m, t, n: self._change_engine(m.lastgroup, local_commands.DICTATION),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -1574,9 +1577,10 @@ class VoiceControlAssistant:
         audio = self.speaker.without_own_voice(audio, captured_end)
         if audio is None:
             return None
+        if self.active and self.dictation_mode:     # cualquier frase vale: la lista cerrada aquí no entra
+            return self._write_down(audio) or self._recognize_audio(audio)
         local = self._local
-        # dictando no: ahí cualquier frase vale, y una orden mal oída borraría o dejaría de escribir
-        if local is None or not local.ready or (self.active and self.dictation_mode):
+        if local is None or not local.ready:
             return self._recognize_audio(audio)
         guess = local.recognize(audio)
         if guess.order or local.is_conversation(guess):
@@ -1588,44 +1592,112 @@ class VoiceControlAssistant:
                 return engine + '+local', better
         return engine, text or guess.text
 
-    _local = None       # LocalCommands, si las órdenes se reconocen en el equipo (ver local_commands.py)
-    _engine = 'google'  # el último que se pidió
+    # Reconocer en el equipo (ver local_commands.py). Lo que está en uso; None: Google
+    _local = None       # LocalCommands, para las órdenes
+    _writer = None      # OpenModel, para dictar
+    _model = None       # el OpenModel cargado, que comparten
+    _wanted = {}        # lo último que se pidió, {uso: motor}
+    _exits = None       # Vocabulary de lo que se dice dictando
+    _starting_engine = threading.Lock()     # de uno en uno
+    _choosing_engine = threading.Lock()
 
-    def _use_engine(self, engine, chosen=False):
-        """Cambia de reconocedor de órdenes sin dejar de escuchar: mientras el nuevo arranca, vale el de antes.
+    def _use_engine(self, engine, use=local_commands.COMMANDS, chosen=False):
+        """Cambia de reconocedor sin dejar de escuchar: mientras el nuevo arranca, vale el de antes.
         `chosen`: lo pidió la persona, y si se puede queda para la próxima vez."""
-        self._engine = engine
+        with self._choosing_engine:
+            self._wanted = {**self._wanted, use: engine}
+            old = self._put_engine(use, None) if engine == 'google' else None
+        what = "Dictado" if use == local_commands.DICTATION else "Órdenes"
         if engine == 'google':
-            old, self._local = self._local, None
-            if old is not None:
+            if use == local_commands.COMMANDS and old is not None:
                 old.stop()
             if chosen:
-                local_commands.choose_engine(engine)
-                self.notify("Órdenes: reconocimiento de Google")
+                local_commands.choose_engine(engine, use)
+                self.notify(f"{what}: reconocimiento de Google")
+            if 'local' not in self._wanted.values():
+                self._model = None
             return
 
         def start():
-            rules = {key: rule for key, rule in self.commands.items() if key in self._command_handlers}
-            new = local_commands.LocalCommands(Vocabulary(rules, self.language), self.language, self._can_be_done_now, engine)
-            for part, reason in new.start().items():
-                print(f"Reconocimiento local: sin {part}: {reason}")
-            if not self.running or self._engine != engine:      # mientras arrancaba se pidió otro
-                new.stop()
-                return
-            if not new.ready:
-                self.notify("Ese reconocimiento no está instalado: sigue el de antes", failed='failed' if chosen else None)
-                return
-            old, self._local = self._local, new
-            if old is not None:
-                old.stop()
+            with self._starting_engine:
+                if self._wanted.get(use) != engine or not self.running:
+                    return
+                new = self._start_engine(engine, use)
+                if new is None:
+                    self.notify("Ese reconocimiento no está instalado: sigue el de antes", failed='failed' if chosen else None)
+                    return
+                with self._choosing_engine:
+                    still = self._wanted.get(use) == engine and self.running    # ¿o mientras arrancaba se pidió otro?
+                    old = self._put_engine(use, new) if still else new
+                if use == local_commands.COMMANDS and old is not None:
+                    old.stop()
+                if not still:
+                    return
             if chosen:
-                local_commands.choose_engine(engine)
-            self.notify("Órdenes: reconocimiento en este equipo")
+                local_commands.choose_engine(engine, use)
+            self.notify(f"{what}: reconocimiento en este equipo")
         threading.Thread(target=start, daemon=True).start()
 
-    def _change_engine(self, engine):
-        self._use_engine(engine, chosen=True)
+    def _put_engine(self, use, new):
+        """Pone el nuevo y devuelve el que había."""
+        name = '_writer' if use == local_commands.DICTATION else '_local'
+        old = getattr(self, name)
+        setattr(self, name, new)
+        return old
+
+    def _start_engine(self, engine, use):
+        """El motor listo para usar, o None si no está instalado."""
+        rules = {key: rule for key, rule in self.commands.items() if key in self._command_handlers}
+        if engine == 'local' and self._model is None:
+            model = local_commands.OpenModel(self.language)
+            try:
+                model.start()
+                self._model = model
+            except Exception as exc:
+                print("Reconocimiento local: sin modelo:", exc)
+                return None
+        if use == local_commands.DICTATION:
+            self._exits = Vocabulary({key: rules[key] for key in self._WHILE_DICTATING if key in rules}, self.language)
+            return self._model
+        new = local_commands.LocalCommands(Vocabulary(rules, self.language), self.language, self._can_be_done_now, engine,
+                                           self._model if engine == 'local' else None)
+        new.start()
+        return new if new.ready else None
+
+    def _change_engine(self, engine, use=local_commands.COMMANDS):
+        self._use_engine(engine, use, chosen=True)
         return True
+
+    # Dictando, lo que suena casi a "sair do ditado" se pregunta también a Google: quien no consigue salir se queda
+    # escribiendo órdenes, y salir sin querer pierde lo dictado.
+    MAYBE_AN_EXIT, SURELY_AN_EXIT = 0.2, 0.13
+
+    def _write_down(self, audio):
+        """Lo dictado, reconocido en el equipo; None si aquí no se puede o no se entendió nada."""
+        writer = self._writer
+        if writer is None:
+            return None
+        try:
+            heard = writer.text(local_commands.to_16k(audio))
+        except Exception as exc:
+            print("Dictado local:", type(exc).__name__, exc)
+            return None
+        if not heard:
+            return None
+
+        def is_order(text):
+            return next(self._whole_commands(text, self._WHILE_DICTATING), None) is not None
+        if is_order(heard):
+            return 'local', heard
+        far, exit_phrase = self._exits.nearest(heard)
+        if far <= self.MAYBE_AN_EXIT:
+            engine, text = self._recognize_audio(audio)
+            if text and is_order(text):
+                return engine, text
+            if far <= self.SURELY_AN_EXIT and (not text or self._exits.nearest(text)[0] <= 2 * self.MAYBE_AN_EXIT):
+                return 'local', exit_phrase
+        return 'local', local_dictation.as_dictated(heard, self.dictation_replacements or [], self.language,
+                                                    getattr(self, 'literal_word', None) or 'literal')
 
     def _may_go_on(self, result):
         """¿Lo dicho puede ser el comienzo de otra orden? "Apagar"... "palavra"; "vinte"... "e três"; "clicar em salvar"... "como"."""
@@ -1843,7 +1915,7 @@ class VoiceControlAssistant:
             self._command_handlers[key](match, phrase, phrase.lower())
             return
         leave = self._leaves_dictation(stripped)
-        self._dictate_text(stripped if leave is None else stripped[:leave])
+        self._dictate_text(stripped if leave is None else re.sub(r",\s*$", "", stripped[:leave]))
         if leave is not None:
             self._command_handlers['dictation_off'](None, stripped, normalized)
 
