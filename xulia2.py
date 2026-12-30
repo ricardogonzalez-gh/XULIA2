@@ -55,6 +55,7 @@ import dictation
 import everyday
 from help_sheet import HelpSheet
 import ia
+import app_switch
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -931,8 +932,8 @@ class VoiceControlAssistant:
             # Window / App management
             "activar_ventana": lambda m, t, n: (self._activate_window_by_token(m.group(1) if m else None) or True),
             "abrir_programa_numero": lambda m, t, n: (self._activate_window_by_token(m.group(1) if m else "") or True),
-            "siguiente_aplicacion": lambda m, t, n: (self._switch_next_app() or True),
-            "anterior_aplicacion": lambda m, t, n: (self._switch_prev_app() or True),
+            "siguiente_aplicacion": lambda m, t, n: self._switch_app(1),
+            "anterior_aplicacion": lambda m, t, n: self._switch_app(-1),
             "maximizar_ventana": lambda m, t, n: (self._maximize_window() or True),
             "minimizar_ventana": lambda m, t, n: (self._minimize_window() or True),
             "ventana_normal": lambda m, t, n: (self._restore_window() or True),
@@ -2087,6 +2088,8 @@ class VoiceControlAssistant:
         self._panel_last, self._outcome = (time.time(), heard, None), None
         if key == 'enter' and self._dictated:
             self._dictated = (self._dictated[0], self._dictated[1] + "\n")
+        if key not in self._SWITCH_APPS:
+            self._apps_path = ()
         try:
             handled = self._dispatch_command_handler(key, self._command_handlers[key], match, phrase, phrase.lower())
         except Exception as exc:
@@ -3764,21 +3767,25 @@ class VoiceControlAssistant:
             traceback.print_exc()
             return False
 
-    def _switch_next_app(self):
-        try:
-            pyautogui.hotkey('alt', 'tab')
-            return True
-        except Exception as e:
-            print('Error en _switch_next_app:', e)
-            return False
+    _SWITCH_APPS = ('siguiente_aplicacion', 'anterior_aplicacion')
+    SWITCHING_SECONDS = 10      # pasado este tiempo, "siguiente aplicación" vuelve a ser ir a la última y volver
+    _apps_path, _apps_until = (), 0
 
-    def _switch_prev_app(self):
-        try:
-            pyautogui.hotkey('alt', 'shift', 'tab')
-            return True
-        except Exception as e:
-            print('Error en _switch_prev_app:', e)
-            return False
+    def _switch_app(self, way):
+        """La primera vez, Alt+Tab; dicho otra vez enseguida, sin otra orden en medio, una ventana más allá (`way`: 1 o -1)."""
+        again = self._apps_path and time.monotonic() < self._apps_until
+        path, target = app_switch.step(self._apps_path, way) if again else ([], None)
+        self._apps_path = path or [app_switch.foreground()]
+        if target is None:
+            pyautogui.hotkey('alt', 'tab') if way > 0 else pyautogui.hotkey('alt', 'shift', 'tab')
+        elif not app_switch.bring_to_front(target):
+            pyautogui.keyDown('alt')
+            try:
+                pyautogui.press('tab', presses=app_switch.open_windows().index(target))
+            finally:
+                pyautogui.keyUp('alt')
+        self._apps_until = time.monotonic() + self.SWITCHING_SECONDS
+        return True
 
     def _maximize_window(self):
         try:
