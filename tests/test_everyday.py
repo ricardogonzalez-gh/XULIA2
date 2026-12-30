@@ -225,7 +225,7 @@ class Spoken(unittest.TestCase):
         who = assistant()
         for phrase, key in (("nova ava", "nueva_solapa"), ("fechar a aba", "cerrar_solapa"), ("ava 3", "solapa_numero"), ("água seguinte", "next_tab"),
                             ("centro abaixo", "cursor_down"), ("celta para baixo", "cursor_down"), ("para a seleção", "levantar_seleccion"),
-                            ("mostrar grátis", "grid_show"), ("mouse centro", "raton_centro"), ("tabi", "tab")):
+                            ("mostrar grátis", "grid_show"), ("página cema", "page_prev"), ("mouse centro", "raton_centro"), ("tabi", "tab")):
             self.assertEqual(who._get_recognized_command(phrase), key, phrase)
 
     def test_the_version_that_is_an_order_wins(self):
