@@ -257,6 +257,37 @@ class Spoken(unittest.TestCase):
         with self.assertRaises(sr.UnknownValueError):
             heard(who)
 
+    def dictate(self, who, phrase):
+        with contextlib.redirect_stdout(io.StringIO()):
+            who._handle_command(phrase)
+
+    def test_dictating_the_cursor_moves_and_several_words_are_deleted(self):
+        orders = {"pt-BR": ("início", "Final.", "ir para o começo", "ir para o fim", "apagar três palavras", "Apagar duas linhas."),
+                  "es-ES": ("inicio", "Final.", "ir al principio", "ir al final", "borrar tres palabras", "Borrar dos líneas.")}
+        for language, phrases in orders.items():
+            who = assistant(language)
+            who.dictation_mode, who._dictate_text = True, mock.Mock()
+            self.pressed.clear()
+            for phrase in phrases:
+                who.last_phrases, who._dictated = [{"text": "hola", "hwnd": 1, "before": ""}], "algo"
+                self.dictate(who, phrase)
+                self.assertEqual((who.last_phrases, who._dictated), ([], None), f"{phrase}: después, «borrar última frase» borraría otra cosa")
+            self.assertEqual(self.pressed, ["home", "end", "ctrl+home", "ctrl+end"])
+            self.assertEqual((who._editor.words.call_args.args[0], who._editor.lines.call_args.args[0]), (3, 2))
+            who._dictate_text.assert_not_called()
+
+    def test_dictating_the_same_words_inside_a_sentence_are_written(self):
+        written = {"pt-BR": ("o início foi bom", "no final deu certo", "primeira página", "última página", "vou apagar três palavras", "selecionar tudo", "desativar"),
+                   "es-ES": ("el inicio fue bueno", "al final salió bien", "primera página", "última página", "voy a borrar tres palabras", "seleccionar todo", "desactivar")}
+        for language, phrases in written.items():
+            who = assistant(language)
+            who.dictation_mode, who._dictate_text = True, mock.Mock()
+            self.pressed.clear()
+            for phrase in phrases:
+                self.dictate(who, phrase)
+            self.assertEqual([call.args[0] for call in who._dictate_text.call_args_list], list(phrases))
+            self.assertEqual(self.pressed, [])
+
     def test_talking_does_nothing(self):
         for language, talk in (("pt-BR", ("vou cancelar a consulta", "quero salvar o arquivo depois", "ele quer desfazer o negócio", "apagar essas palavras",
                                           "sair de casa cedo", "a júlia vai dormir", "já falei três vezes", "a seleção jogou bem", "a grade da janela", "fechar a água", "sabe")),

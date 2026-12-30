@@ -45,7 +45,7 @@ class EveryPhraseWorks(unittest.TestCase):
             rules = who._load_replacements_from_file(os.path.join(ROOT, RULES[language]))
             for phrase in phrases("dictation", language):
                 with self.subTest(language=language, phrase=phrase):
-                    order = next(who._whole_commands(phrase, who._WHILE_DICTATING), None)
+                    order = who._order_while_dictating(phrase)
                     self.assertTrue(order or dictation.compose(phrase, rules, "Oi") != [" " + phrase])
 
     def test_both_languages_have_the_same_modes_and_no_repeats(self):

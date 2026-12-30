@@ -1684,7 +1684,7 @@ class VoiceControlAssistant:
                 print("Reconocimiento local: sin modelo:", exc)
                 return None
         if use == local_commands.DICTATION:
-            self._exits = Vocabulary({key: rules[key] for key in self._WHILE_DICTATING if key in rules}, self.language)
+            self._exits = Vocabulary({key: rules[key] for key in self._ALSO_BY_SOUND if key in rules}, self.language)
             return self._model
         new = local_commands.LocalCommands(Vocabulary(rules, self.language), self.language, self._can_be_done_now, engine,
                                            self._model if engine == 'local' else None)
@@ -1720,7 +1720,7 @@ class VoiceControlAssistant:
             return None
 
         def is_order(text):
-            return next(self._whole_commands(text, self._WHILE_DICTATING), None) is not None
+            return self._order_while_dictating(text) is not None
         if is_order(heard):
             return 'local', heard
         far, exit_phrase = self._exits.nearest(heard)
@@ -2040,21 +2040,36 @@ class VoiceControlAssistant:
             self.help_sheet.hide()
 
     def _obey_dictating(self, text, stripped, normalized):
-        for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+        order = self._order_while_dictating(text)
+        if order:
+            key, match, phrase = order
             if key == 'deactivate':
-                if not re.search("dorm", phrase, re.I):
-                    continue    # "desactivar" a secas, dictando, es una palabra
                 self._command_handlers['dictation_off'](match, phrase, phrase.lower())
-            self._command_handlers[key](match, phrase, phrase.lower())
+            done = self._command_handlers[key](match, phrase, phrase.lower())
+            if key in self._MOVES_THE_CURSOR and done != 'failed':
+                # "borrar última frase" retrocede tantas letras como tenía: con el cursor en otro sitio borraría otro texto
+                self.last_phrases, self._dictated = [], None
             return
         leave = self._leaves_dictation(stripped)
         self._dictate_text(stripped if leave is None else re.sub(r",\s*$", "", stripped[:leave]))
         if leave is not None:
             self._command_handlers['dictation_off'](None, stripped, normalized)
 
-    # se dicen dictando; cualquier otra cosa se escribe
-    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
-                        'hide_help', 'help', 'deactivate')
+    # Se dicen dictando; cualquier otra cosa se escribe. Las primeras valen también si solo suenan casi igual (ver _write_down)
+    _ALSO_BY_SOUND = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
+                      'hide_help', 'help', 'deactivate')
+    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios')
+    _MOVES_THE_CURSOR = ('borrarpalabra', 'borrarlinea', 'borrar_varios', 'home', 'end', 'first_page', 'last_page')
+
+    def _order_while_dictating(self, text):
+        """(clave, match, frase) si lo dicho, entero, es una de esas órdenes; None si hay que escribirlo."""
+        for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+            if key == 'deactivate' and not re.search("dorm", phrase, re.I):
+                continue    # "desactivar" a secas, dictando, es una palabra
+            if key in ('first_page', 'last_page') and not re.match(r"ir\s", phrase, re.I):
+                continue    # "primera página" se escribe; "ir al principio" lleva allí
+            return key, match, phrase
+        return None
 
     def _leaves_dictation(self, phrase):
         """"...y nada más, salir del dictado": dónde empieza la orden de salir, si la frase TERMINA en ella."""
