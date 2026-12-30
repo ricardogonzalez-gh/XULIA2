@@ -35,6 +35,10 @@ class AsDictated(unittest.TestCase):
         self.check((("Mas falta revisar.", " Mas falta revisar"),), before="O relatório ficou pronto.")
         self.check((("INS é a sigla.", " INS é a sigla"),), before="O nome")
 
+    def test_the_signs_with_and_without_de(self):
+        self.check((("Ficou muito boa, ponto interrogação. Vou enviar, ponto exclamação.", "Ficou muito boa? Vou enviar!"),
+                    ("Ficou boa ponto de exclamação.", "Ficou boa!"), ("Ficou boa ponto e exclamação.", "Ficou boa!")))
+
     def test_literal(self):
         self.check((("Literal, vírgula.", "Vírgula"),))
 
@@ -48,6 +52,15 @@ class AsDictated(unittest.TestCase):
                 ("dois, um, nove, oito, sete, seis, cinco, quatro, três, dois um", "21987654321"), ("nove nove meia cinco.", "9965.")):
             with self.subTest(said):
                 self.assertEqual(with_digits(said, "pt-BR"), written)
+
+    def test_times(self):
+        for said, written in (("às quatorze e trinta.", "às 14:30."), ("às quatorze horas e trinta minutos", "às 14:30"), ("às oito e quinze da manhã", "às 8:15 da manhã"),
+                              ("das nove e trinta às dez e cinco minutos", "das 9:30 às 10:05"), ("às vinte e duas e quarenta e cinco", "às 22:45"),
+                              ("às nove", "às nove"), ("às nove e meia", "às nove e meia"), ("das duas e três pessoas", "das duas e três pessoas"),
+                              ("às quatorze horas", "às 14 horas"), ("às quatorze, e trinta pessoas", "às 14, e 30 pessoas")):
+            with self.subTest(said):
+                self.assertEqual(with_digits(said, "pt-BR"), written)
+        self.assertEqual(with_digits("a las catorce y treinta", "es-ES"), "a las 14:30")
 
     def test_words_that_stay_words(self):
         for text in ("três caixas e duas cadeiras", "um dia um homem veio", "mil desculpas", "cem anos", "meia hora", "um dois três", "por cento",

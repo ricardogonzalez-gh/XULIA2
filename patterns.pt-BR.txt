@@ -48,7 +48,7 @@ salir_xulia=^\s*(?:sair\s+d[aeo]\s+(?:xulia|x[úu]lia|j[úu]lia|[cs]h[úu]lia|ju
 motor_comandos=^\s*reconhecimento\s+(?:(?P<local>local)|(?P<sapi>microsoft)|(?P<google>google))\s*$
 motor_dictado=^\s*ditado\s+(?:(?P<local>local)|(?P<google>google))\s*$
 
-dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b|^\s*(?:cancelar\s+(?:digitado|agitada|resultado)|celular\s+ditado|cancela(?:\s+o)?\s+ditado)\s*$
+dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b|^\s*(?:sa[íi]da\s+(?:d[oe]\s+)?ditad[oa]|cancelar\s+(?:digitado|agitada|resultado)|celular\s+ditado|cancela(?:\s+o)?\s+ditado)\s*$
 dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$
 grid_show=\b(mostrar grade|mostrar gr[áa]tis|abrir grade|mostrar grelha)\b|^\s*(?:grade)\s*$
 grid_hide=\b(ocultar grade|fechar grade|ocultar grelha)\b
@@ -326,8 +326,8 @@ open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 \bponto\s+final\b => .
 # "ponto" a secas, solo al final y si no es la palabra: "esse é o ponto", "nesse ponto", "ponto de vista"
 (?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bat[ée] certo )(?<!\bum certo )(?<!\bem certo )(?<!\bde certo )(?<!\ba certo )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
-\bponto\s+de\s+interroga[çc][ãa]o\b => ?
-\bponto\s+de\s+exclama[çc][ãa]o\b => !
+\bponto\s+(?:d?e\s+)?interroga[çc][ãa]o\b => ?
+\bponto\s+(?:d?e\s+)?exclama[çc][ãa]o\b => !
 \bretic[êe]ncias\b => ...
 \babr(?:ir|[ea])\s+par[êe]nteses?\b => (
 \bfech(?:ar|[ea])\s+par[êe]nteses?\b => )

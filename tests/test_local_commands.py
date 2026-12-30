@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.dont_write_bytecode = True
 import speech_recognition as sr  # noqa: E402
 
+import spelling  # noqa: E402
 import local_commands  # noqa: E402
 import xulia2  # noqa: E402
 from tests.test_everyday import assistant  # noqa: E402
@@ -321,6 +322,37 @@ class Dictating(unittest.TestCase):
     def test_if_the_model_fails_google_answers(self):
         for model in ("", OSError("murió")):
             self.assertEqual(self.hear(model, "tudo bem"), (("google", "tudo bem"), True))
+
+    def test_words_that_do_not_exist(self):
+        words = set("você viu a mensagem no whatsapp".split())
+        with mock.patch.object(spelling, "exists", lambda word, language: word.lower() in words):
+            self.assertEqual(self.hear("Você vio a mensagem."), (("local", "você viu a mensagem"), False), "esto se arregla aquí")
+            self.assertEqual(self.hear("Você viu a mensagem no Vinafzepp?", "você viu a mensagem no WhatsApp"),
+                             (("local", "você viu a mensagem no WhatsApp?"), True))
+            self.assertEqual(self.hear("Você viu a mensagem no Vinafzepp?", ""), (("local", "você viu a mensagem no Vinafzepp?"), True), "sin Internet, como estaba")
+            self.addCleanup(self.who.__dict__.pop, "_google_down_until", None)
+            self.who._google_down_until = time.time() + 60
+            self.assertEqual(self.hear("Você viu a mensagem no Vinafzepp?", "no WhatsApp"), (("local", "você viu a mensagem no Vinafzepp?"), False),
+                             "se sabe que no hay Internet: no se espera")
+
+    def test_erasing_a_word_while_dictating(self):
+        """Dicho solo es la orden; dentro de una frase, o tras "literal", es texto."""
+        done, written = [], []
+        self.who._delete_text, self.who._dictate_text = lambda unit, *_: done.append(unit) or True, written.append
+        for name in ("_delete_text", "_dictate_text"):
+            self.addCleanup(self.who.__dict__.pop, name)
+        self.who.dictation_mode = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            for phrase in ("Apagar palavra.", "apagar linha", "eu quero apagar palavra por palavra", "literal apagar palavra"):
+                self.who._handle_command(phrase)
+        self.assertEqual((done, written), (["words", "lines"], ["eu quero apagar palavra por palavra", "literal apagar palavra"]))
+        self.assertTrue(self.who.dictation_mode)
+
+    def test_the_way_out_as_it_was_misheard(self):
+        self.assertEqual(self.hear("Saída ditada."), (("local", "Saída ditada."), False))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.who._handle_command("Saída ditada.")
+        self.assertFalse(self.who.dictation_mode)
 
     def test_almost_the_way_out(self):
         self.assertEqual(self.hear("Sair do Ditave", "sair do ditado"), (("google", "sair do ditado"), True))

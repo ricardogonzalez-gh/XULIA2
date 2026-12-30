@@ -48,6 +48,7 @@ from speech import Speaker, speech_enabled, speech_volume
 from listening import GoogleSpeech, PhraseListener
 import local_commands
 import local_dictation
+import spelling
 from vocabulary import Vocabulary
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
@@ -1599,6 +1600,7 @@ class VoiceControlAssistant:
     _model = None       # el OpenModel cargado, que comparten
     _wanted = {}        # lo último que se pidió, {uso: motor}
     _exits = None       # Vocabulary de lo que se dice dictando
+    _google_down_until = 0
     _starting_engine = threading.Lock()     # de uno en uno
     _choosing_engine = threading.Lock()
 
@@ -1704,8 +1706,12 @@ class VoiceControlAssistant:
                 return engine, text
             if far <= self.SURELY_AN_EXIT and (not text or self._exits.nearest(text)[0] <= 2 * self.MAYBE_AN_EXIT):
                 return 'local', exit_phrase
-        return 'local', local_dictation.as_dictated(heard, self.dictation_replacements or [], self.language,
-                                                    getattr(self, 'literal_word', None) or 'literal')
+        text = local_dictation.as_dictated(heard, self.dictation_replacements or [], self.language, getattr(self, 'literal_word', None) or 'literal')
+        text, unknown = spelling.corrected(text, self.language)
+        if unknown:     # casi siempre un nombre extranjero: "Vinafzepp". De Google se toma solo esa palabra
+            engine, other = self._recognize_audio(audio) if time.time() >= self._google_down_until else ('', '')
+            text = spelling.patched(text, unknown, other) if engine == 'google' and other else text
+        return 'local', text
 
     def _may_go_on(self, result):
         """¿Lo dicho puede ser el comienzo de otra orden? "Apagar"... "palavra"; "vinte"... "e três"; "clicar em salvar"... "como"."""
@@ -1830,7 +1836,7 @@ class VoiceControlAssistant:
         first = not self._google_down_until
         self._google_down_until = time.time() + self.GOOGLE_RETRY_SECONDS
         if first:
-            self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
+            self.notify("Sin conexión con Google: " + ("sigue el reconocimiento de este equipo" if self._local or self._writer else "se usa el reconocimiento local (Vosk)" if vosk_ready
                                                        else "no se puede reconocer la voz"))
 
     _spelling_from_dictation = False
@@ -1928,7 +1934,7 @@ class VoiceControlAssistant:
             self._command_handlers['dictation_off'](None, stripped, normalized)
 
     # se dicen dictando; cualquier otra cosa se escribe
-    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
+    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
                         'hide_help', 'help', 'deactivate')
 
     def _leaves_dictation(self, phrase):
@@ -3365,6 +3371,7 @@ class VoiceControlAssistant:
         if done is None:
             self.notify("Aquí no puedo saber dónde acaba el párrafo: no borré nada")
             return 'failed'
+        self._dictated = None   # lo que se recordaba haber dictado ya no es lo que hay
         self.notify("Borrado" if done else "No había nada que borrar", toast=False)
         return True
 

@@ -34,7 +34,7 @@ Letras: maiúscula brasil = Brasil | literal vírgula = a palavra
 
 Sinais: aspas | abrir parênteses | fechar parênteses | hífen | sinal arroba | sinal porcentagem | sinal barra
 
-Comandos: risca isso = apaga a última frase | modo soletrar | sair do ditado
+Comandos: risca isso = apaga a última frase | apagar palavra | modo soletrar | sair do ditado
 """,
         'spell': """
 Letras: alfa = a | bravo = b | claro = c | delta = d | eco = e | faca = f | gato = g | hotel = h | índia = i
