@@ -50,6 +50,7 @@ import local_commands
 import local_dictation
 import spelling
 from vocabulary import Vocabulary
+from last_word import select_last_word
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
 import everyday
@@ -756,7 +757,7 @@ class VoiceControlAssistant:
             "buttons_show": self._handle_buttons_show,
             "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or self._say('dictation_off') or True),
             "dictation_on": lambda m, t, n: self._start_dictating(),
-            "correct_last": lambda m, t, n: (self._delete_last_phrase() or True),
+            "correct_last": self._handle_correct_last,
             "correct_word": self._select_previous_word,
             "cell_click": self._handle_cell_click,
             "mouse_up": lambda m, t, n: (setattr(self, 'mouse_direction', 'up') or self.notify("Ratón arriba", toast=False) or True),
@@ -2001,8 +2002,8 @@ class VoiceControlAssistant:
     # Se dicen dictando; cualquier otra cosa se escribe. Las primeras valen también si solo suenan casi igual (ver _write_down)
     _ALSO_BY_SOUND = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
                       'hide_help', 'help', 'deactivate')
-    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios', 'dictation_on')
-    _MOVES_THE_CURSOR = ('borrarpalabra', 'borrarlinea', 'borrar_varios', 'home', 'end', 'first_page', 'last_page')
+    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios', 'seleccionar_palabra', 'dictation_on')
+    _MOVES_THE_CURSOR = ('borrarpalabra', 'borrarlinea', 'borrar_varios', 'seleccionar_palabra', 'home', 'end', 'first_page', 'last_page')
 
     def _order_while_dictating(self, text):
         """(clave, match, frase) si lo dicho, entero, es una de esas órdenes; None si hay que escribirlo."""
@@ -2287,6 +2288,15 @@ class VoiceControlAssistant:
             print('Error al abrir ventana de corrección:', e)
             traceback.print_exc()
             self.notify('No se pudo abrir la ventana de corrección')
+
+    def _handle_correct_last(self, match, text, normalized):
+        """"Riscar isso", o "riscar isso três vezes": las que haya, si se piden más."""
+        said = match.groupdict().get('count') if match else None
+        count = number_from_words(said) or 1 if said else 1
+        for _ in range(max(1, min(count, len(self.last_phrases)))):
+            if not self._delete_last_phrase():
+                break
+        return True
 
     def _delete_last_phrase(self):
         if not self.last_phrases:
@@ -3565,6 +3575,8 @@ class VoiceControlAssistant:
             return False
 
     def _handle_seleccionar_palabra(self, match, text, normalized):
+        if self.dictation_mode:
+            return self._select_dictated_word()
         try:
             pyautogui.hotkey("ctrl", "left")
             time.sleep(0.03)
@@ -3574,6 +3586,18 @@ class VoiceControlAssistant:
         except Exception as exc:
             print('Error al seleccionar palabra:', exc)
             return False
+
+    def _select_dictated_word(self):
+        """La última palabra: lo que se dicte después la sustituye."""
+        self._end_selection()
+        word = None if in_google_docs() else _in_time(select_last_word, 0.6)
+        if word == "":
+            self.notify("No hay ninguna palabra delante del cursor", failed='failed')
+            return 'failed'
+        if word is None:
+            pyautogui.hotkey("ctrl", "shift", "left")
+        self.notify("Palabra seleccionada: di la nueva", toast=False)
+        return True
 
     def _handle_seleccionar_linea(self, match, text, normalized):
         try:

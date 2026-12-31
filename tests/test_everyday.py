@@ -276,8 +276,54 @@ class Spoken(unittest.TestCase):
             self.assertEqual((who._editor.words.call_args.args[0], who._editor.lines.call_args.args[0]), (3, 2))
             who._dictate_text.assert_not_called()
 
+    def test_dictating_the_last_word_is_deleted_or_selected(self):
+        for language, delete, select in (("pt-BR", ("apagar palavra", "Excluir palavra."), "Selecionar palavra."), ("es-ES", ("borrar palabra", "Eliminar palabra."), "seleccionar palabra")):
+            who = assistant(language)
+            who.dictation_mode, who._dictate_text = True, mock.Mock()
+            for phrase in delete:
+                who._editor.words.reset_mock()
+                self.dictate(who, phrase)
+                who._editor.words.assert_called_once_with(1, False)
+            for word, keys, outcome in (("carro ", [], None), ("", [], "failed"), (None, ["ctrl+shift+left"], None)):
+                self.pressed.clear()
+                who.notify.reset_mock()
+                who.last_phrases, who._dictated = [{"text": "o carro", "hwnd": 1, "before": ""}], "algo"
+                with mock.patch.object(xulia2, "select_last_word", lambda: word), mock.patch.object(xulia2, "in_google_docs", lambda: False):
+                    self.dictate(who, select)
+                self.assertEqual((self.pressed, who.notify.call_args.kwargs.get("failed")), (keys, outcome))
+                self.assertEqual(bool(who.last_phrases), outcome == "failed", "lo de después sustituye a la palabra: ya no se borra por letras")
+            who._dictate_text.assert_not_called()
+
+    def test_several_phrases_are_taken_back(self):
+        for phrase, left in (("risca isso", 4), ("Riscar isso três vezes.", 2), ("risca isso 2 vezes", 3), ("risca isso dez vezes", 0)):
+            who = assistant()
+            who.dictation_mode, who._dictate_text = True, mock.Mock()
+            who.last_phrases = [{"text": "x" * size, "before": "", "hwnd": None} for size in range(1, 6)]
+            with mock.patch.object(who, "_place", lambda: (1, "")), mock.patch.object(xulia2.pyautogui, "press"):
+                self.dictate(who, phrase)
+            self.assertEqual(len(who.last_phrases), left, phrase)
+            self.assertNotIn("failed", str(who.notify.call_args_list))
+            who._dictate_text.assert_not_called()
+        self.dictate(who, "risca isso")
+        self.assertEqual(who.notify.call_args.kwargs.get("failed"), "failed", "ya no queda ninguna")
+        self.dictate(who, "ele risca isso três vezes")
+        who._dictate_text.assert_called_once()
+
+    def test_the_word_that_is_selected(self):
+        from last_word import last_word, select_last_word
+        for before, word in (("o que você acho", "acho"), ("Bom dia, ", "dia, "), ("acho...", "acho..."), ("um\n", ""), ("", ""), ("...", "")):
+            self.assertEqual(last_word(before), word)
+        document = mock.Mock()
+        document.before.return_value = "Uma linha\nbom dia"
+        self.assertEqual(select_last_word(document), "dia")
+        place = document._selection.return_value.Clone.return_value
+        self.assertEqual((place.MoveEndpointByUnit.call_args.args[2], place.Select.call_count), (-3, 1))
+        document.before.return_value = None
+        self.assertIsNone(select_last_word(document))
+        self.assertEqual(place.Select.call_count, 1)
+
     def test_dictating_the_same_words_inside_a_sentence_are_written(self):
-        written = {"pt-BR": ("o início foi bom", "no final deu certo", "primeira página", "última página", "vou apagar três palavras", "selecionar tudo", "desativar"),
+        written = {"pt-BR": ("o início foi bom", "no final deu certo", "primeira página", "última página", "vou apagar três palavras", "selecionar tudo", "desativar", "vou selecionar palavra por palavra", "é bom excluir palavra repetida"),
                    "es-ES": ("el inicio fue bueno", "al final salió bien", "primera página", "última página", "voy a borrar tres palabras", "seleccionar todo", "desactivar")}
         for language, phrases in written.items():
             who = assistant(language)
