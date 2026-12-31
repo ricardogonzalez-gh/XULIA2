@@ -249,12 +249,17 @@ class OpenModel:
             encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"), tokens=os.path.join(self._folder, "tokens.txt"),
             num_threads=2, model_type="nemo_transducer")
 
-    def text(self, data):
+    def hear(self, samples):
+        """El resultado de sherpa-onnx, con los instantes de cada trozo de palabra. Se puede pedir desde varios hilos."""
         import numpy
         stream = self._recognizer.create_stream()
-        stream.accept_waveform(RATE, numpy.frombuffer(data, numpy.int16).astype(numpy.float32) / 32768)
+        stream.accept_waveform(RATE, samples.astype(numpy.float32) / 32768)
         self._recognizer.decode_stream(stream)
-        return stream.result.text.strip()
+        return stream.result
+
+    def text(self, data):
+        import numpy
+        return self.hear(numpy.frombuffer(data, numpy.int16)).text.strip()
 
 
 class Guess:
