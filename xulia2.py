@@ -45,7 +45,7 @@ import webbrowser
 from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_title
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
-from listening import GoogleSpeech, PhraseListener, SileroVoiceActivityDetector
+from listening import GoogleSpeech, MicrophoneWatch, PhraseListener, SileroVoiceActivityDetector
 import local_commands
 import local_dictation
 import spelling
@@ -1357,11 +1357,11 @@ class VoiceControlAssistant:
             print("Error mostrando mensaje de sistema:", e)
 
     def start(self):
-        listen_thread = threading.Thread(target=self._listen_loop, daemon=True)
         recognizer_thread = threading.Thread(target=self._recognize_loop, daemon=True)
         processor_thread = threading.Thread(target=self._process_commands, daemon=True)
         mouse_thread = threading.Thread(target=self._mouse_move_loop, daemon=True)
-        listen_thread.start()
+        self._start_listening()
+        threading.Thread(target=self._watch_microphone, daemon=True).start()
         recognizer_thread.start()
         processor_thread.start()
         mouse_thread.start()
@@ -1513,16 +1513,51 @@ class VoiceControlAssistant:
     GOOGLE_TIMEOUT = 6               # sin límite, una conexión colgada dejaba el programa sordo
     GOOGLE_RETRY_SECONDS = 30        # tras un fallo de red, tiempo usando Vosk antes de volver a probar
 
-    def _listen_loop(self):
-        """Mantiene el micrófono abierto; si falla o se desconecta, lo vuelve a abrir."""
-        attempt = 0
+    _mic_turn = 0            # el hilo que lee el micrófono: los de antes, si despiertan, ven que ya no les toca
+    _mic_thread = None
+    _mic_watch = None
+
+    def _start_listening(self):
+        """Abre el micrófono en un hilo nuevo. El de antes puede estar colgado dentro de una lectura: se le abandona."""
+        self._mic_turn += 1
+        old, turn = self._mic_thread, self._mic_turn
+
+        def listen():
+            if old is not None:
+                old.join(2)     # mientras siga abierto, el sistema no vuelve a mirar qué micrófonos hay
+            self._listen_loop(turn)
+        self._mic_thread = threading.Thread(target=listen, daemon=True)
+        self._mic_thread.start()
+
+    def _watch_microphone(self, every=1.0):
+        """Un micrófono abierto que no oye no da error (ver MicrophoneWatch)."""
+        watch = self._mic_watch = MicrophoneWatch()
         while self.running:
+            time.sleep(every)
+            what = watch.look(self._listener.beats, self._listener.heard, self._listener.mute)
+            if what == 'reopen':
+                print("Micrófono: abierto, pero no llega ningún sonido; se vuelve a abrir")
+                self._start_listening()
+            elif what == 'lost':
+                self._mic_failed = True
+                self.notify("El micrófono está abierto, pero no llega ningún sonido")
+                if watch.stuck:
+                    self._say('mic_error')
+            elif what == 'back':
+                self._mic_failed = False
+                self.notify("Micrófono recuperado")
+
+    def _listen_loop(self, turn=None):
+        """Mantiene el micrófono abierto; si falla o se desconecta, lo vuelve a abrir."""
+        turn, attempt = turn or self._mic_turn, 0
+        while self.running and turn == self._mic_turn:
             started = time.time()
+            self._listener.beats += 1
             try:
-                self._capture_from_microphone()
+                self._capture_from_microphone(turn)
             except Exception as exc:
                 print("Error de micrófono:", exc)
-            if not self.running:
+            if not self.running or turn != self._mic_turn:
                 return
             if time.time() - started > 60:
                 attempt = 0   # funcionó un buen rato: es un fallo nuevo
@@ -1538,17 +1573,18 @@ class VoiceControlAssistant:
             return sr.Microphone(device_index=self.mic_index)
         return sr.Microphone()
 
-    def _capture_from_microphone(self):
+    def _capture_from_microphone(self, turn=0):
         """Lee frases del micrófono y las deja en `_phrase_queue`. Sale con una excepción si el micrófono falla."""
         source = self._open_microphone().__enter__()
         # SpeechRecognition no avisa si no pudo abrir el dispositivo: deja `stream` en None
         if source.stream is None:
             raise OSError("no se pudo abrir el micrófono")
         try:
-            self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
-            self._mic_failed = False
+            if self._mic_watch is None or not self._mic_watch.lost:     # si no, hasta que se oiga algo no está recuperado
+                self.notify("Micrófono recuperado" if self._mic_failed else "Xulia2 listo para escuchar")
+                self._mic_failed = False
             # en pausa no se escucha: ni se graba ni se envía nada a reconocer
-            for phrase in self._listener.phrases(source, lambda: self.running,
+            for phrase in self._listener.phrases(source, lambda: self.running and turn == self._mic_turn,
                                                  lambda: not self.active and time.time() < self.silenced_until):
                 self._phrase_queue.put(phrase)
         finally:

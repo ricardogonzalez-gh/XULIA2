@@ -37,7 +37,7 @@ def make_assistant():
     assistant._mic_failed = assistant._mouse_held = False
     assistant.mic_index = None
     assistant.command_queue, assistant._phrase_queue = Queue(), Queue()
-    assistant._google, assistant._listener = mock.Mock(), mock.Mock()
+    assistant._google, assistant._listener = mock.Mock(), mock.Mock(beats=0, heard=0, mute=0.0)
     assistant.recognition_engine = 'google'
     assistant.vosk_available, assistant.vosk_model = False, None
     assistant.last_phrases = []
@@ -202,6 +202,137 @@ class MicrophoneFailures(unittest.TestCase):
             assistant.running, assistant.active, assistant.silenced_until = True, active, until
             silent(self.run_loop, assistant, lambda n: Microphone(opens=True), phrases, 0.1)
         self.assertEqual(asked, [True, False, False])
+
+
+    def test_a_microphone_that_is_open_but_does_not_hear(self):
+        """Colgado dentro de una lectura, o entregando solo ceros: se abre otra vez, y el hilo de antes no vuelve a escuchar."""
+        for hung in (True, False):
+            with self.subTest(hung=hung):
+                assistant, wake, opened, ended = make_assistant(), threading.Event(), [], []
+                ears = assistant._listener
+
+                def phrases(source, keep_going, paused):
+                    turn = len(opened)
+                    if turn == 1 and hung:
+                        wake.wait(5)
+                    while keep_going():
+                        ears.beats += 1
+                        ears.mute, ears.heard = (99, ears.heard) if turn == 1 else (0.0, ears.heard + 1)
+                        time.sleep(0.005)
+                    ended.append(turn)
+                    return
+                    yield
+
+                assistant._listener.phrases = phrases
+                assistant._open_microphone = lambda: opened.append(1) or Microphone(opens=True)
+                assistant._say = mock.Mock()
+                with mock.patch.object(xulia2.MicrophoneWatch, "STUCK", 5), contextlib.redirect_stdout(io.StringIO()), \
+                        mock.patch.object(threading.Thread, "join", lambda thread, seconds=None: None):
+                    assistant._start_listening()
+                    watcher = threading.Thread(target=assistant._watch_microphone, args=(0.02,), daemon=True)
+                    watcher.start()
+                    time.sleep(0.5)
+                    wake.set()
+                    time.sleep(0.1)
+                    self.assertEqual((len(opened), ended), (2, [1]), "una sola vez, y el de antes terminó")
+                    assistant.running = False
+                    time.sleep(0.1)
+                self.assertEqual(ended, [1, 2])
+                assistant._say.assert_not_called()
+
+    def test_opening_it_is_not_hearing(self):
+        """Ya se avisó de que no oye: abrirlo otra vez no basta para decir que se recuperó."""
+        assistant = make_assistant()
+        assistant._mic_failed, assistant._mic_watch = True, mock.Mock(lost=True)
+        self.run_loop(assistant, lambda n: Microphone(opens=True), self.talking, seconds=0.1)
+        self.assertEqual((assistant._mic_failed, assistant.messages), (True, []))
+
+    def test_retrying_is_not_being_stuck(self):
+        assistant = make_assistant()
+        opened = self.run_loop(assistant, lambda n: Microphone(opens=False), self.talking, seconds=0.3)
+        self.assertGreater(opened, 2)
+        self.assertEqual(assistant._listener.beats, opened)
+
+    def test_it_is_watched_from_the_start(self):
+        assistant = make_assistant()
+        assistant.running = False
+        for name in ("_start_listening", "_watch_microphone", "_recognize_loop", "_process_commands", "_mouse_move_loop"):
+            setattr(assistant, name, mock.Mock())
+        silent(assistant.start)
+        time.sleep(0.05)
+        assistant._start_listening.assert_called_once_with()
+        assistant._watch_microphone.assert_called_once_with()
+
+    def test_it_is_told_when_opening_it_again_does_not_help(self):
+        for hung in (True, False):
+            with self.subTest(hung=hung):
+                assistant = make_assistant()
+                assistant._start_listening, assistant._say = mock.Mock(), mock.Mock()
+                ears = assistant._listener
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.multiple(xulia2.MicrophoneWatch, STUCK=3, TELL=3):
+                    threading.Thread(target=assistant._watch_microphone, args=(0.01,), daemon=True).start()
+                    for _ in range(60):
+                        ears.beats, ears.mute = ears.beats + (not hung), 99
+                        time.sleep(0.005)
+                    self.assertTrue(assistant._mic_failed)
+                    self.assertEqual(assistant._say.called, hung, "con ceros puede ser un micrófono que calla del todo: solo en el panel")
+                    for _ in range(20):
+                        ears.beats, ears.heard, ears.mute = ears.beats + 1, ears.heard + 1, 0.0
+                        time.sleep(0.005)
+                    assistant.running = False
+                self.assertFalse(assistant._mic_failed)
+                self.assertEqual(assistant.messages, ["El micrófono está abierto, pero no llega ningún sonido", "Micrófono recuperado"])
+
+
+class Watch(unittest.TestCase):
+    def look(self, seconds, reading=True, sound=False, mute=None):
+        """Lo que pide en cada segundo: [(segundo, qué)]."""
+        found = []
+        for _ in range(seconds):
+            self.at += 1
+            self.beats, self.heard = self.beats + 15 * reading, self.heard + sound
+            self.mute = 0.0 if sound else self.mute + reading
+            what = self.watch.look(self.beats, self.heard, self.mute if mute is None else mute)
+            if what:
+                found.append((self.at, what))
+            if what == 'reopen':
+                self.mute = 0.0
+        return found
+
+    def setUp(self):
+        self.watch, self.at, self.beats, self.heard, self.mute = xulia2.MicrophoneWatch(), 0, 0, 0, 0.0
+
+    def test_a_microphone_that_works(self):
+        self.assertEqual(self.look(3600, sound=True), [])
+        self.assertEqual(self.look(20), [], "un rato de ceros")
+
+    def test_only_zeros(self):
+        self.look(10, sound=True)
+        self.assertEqual(self.look(170), [(40, 'reopen'), (50, 'lost'), (100, 'reopen'), (160, 'reopen')])
+        self.assertEqual(self.look(5, sound=True), [(181, 'back')])
+
+    def test_nothing_is_read(self):
+        self.look(10, sound=True)
+        self.assertEqual(self.look(40, reading=False), [(25, 'reopen'), (35, 'lost')])
+        self.assertTrue(self.watch.stuck)
+        self.assertEqual(self.look(5, sound=True), [(51, 'back')])
+
+    def test_opening_it_again_was_enough(self):
+        self.look(10, sound=True)
+        self.assertEqual(self.look(32), [(40, 'reopen')])
+        self.assertEqual(self.look(60, sound=True), [], "no hay nada que contar")
+        self.assertEqual(self.look(35), [(132, 'reopen')], "y otra vez a los 30 s")
+
+    def test_a_microphone_that_is_silent_between_phrases(self):
+        self.look(10, sound=True)
+        self.look(60)
+        self.assertEqual(self.look(3, sound=True), [(71, 'back')])
+        self.assertEqual(self.look(290), [], "ya se sabe que vuelve solo")
+        self.assertEqual(self.look(20), [(373, 'reopen'), (383, 'lost')], "pero 5 minutos ya es demasiado")
+
+    def test_while_paused_nothing_is_missing(self):
+        self.look(10, sound=True)
+        self.assertEqual(self.look(900, mute=0.0), [])
 
 
 class Heard:
