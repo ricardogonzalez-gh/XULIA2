@@ -2,7 +2,8 @@
 
 El modelo puntúa solo, empieza siempre con mayúscula y no conoce las cifras ni el guion. Aquí:
   - si la persona dijo la puntuación ("vírgula"), manda ella: se quita la del modelo, que si no saldría repetida;
-  - si no la dijo, quedan sus comas, pero no el punto final: lo pone en cada pausa, también a mitad de una frase;
+  - si no la dijo, quedan sus comas, pero no el punto final: lo pone en cada pausa, también a mitad de una frase. Si toca,
+    lo escribe natural_punctuation.py al empezar la frase siguiente;
   - la mayúscula del principio la decide dictation.py, que sabe qué hay escrito antes;
   - "vinte e cinco de março" pasa a "25 de março", y "enviá lo" a "enviá-lo".
 """
@@ -144,11 +145,19 @@ def with_digits(text, language):
     return "".join(result)
 
 
+def _bare(text):
+    return " ".join(re.sub(r"[.,?!]", " ", text).split())
+
+
+def says_the_signs(text, rules, literal="literal"):
+    """¿La persona dijo la puntuación, además de las palabras?"""
+    return dictation.has_orders(_bare(text), rules, literal)
+
+
 def as_dictated(text, rules, language, literal="literal"):
     text = " ".join(text.split())
-    bare = " ".join(re.sub(r"[.,?!]", " ", text).split())
-    if dictation.has_orders(bare, rules, literal):
-        text = bare
+    if says_the_signs(text, rules, literal):
+        text = _bare(text)
     else:
         text = text.rstrip(" .,")
     if text[:1].isupper() and not text[1:2].isupper():
