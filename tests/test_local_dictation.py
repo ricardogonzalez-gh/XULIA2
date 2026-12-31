@@ -40,7 +40,8 @@ class AsDictated(unittest.TestCase):
                     ("Ficou boa ponto de exclamação.", "Ficou boa!"), ("Ficou boa ponto e exclamação.", "Ficou boa!")))
 
     def test_literal(self):
-        self.check((("Literal, vírgula.", "Vírgula"),))
+        self.check((("Literal, vírgula.", "Vírgula"), ("Litoral vírgula.", "Vírgula"), ("Quero dizer, litoral, vírgula.", "Quero dizer vírgula"),
+                    ("Fomos ao litoral, vírgula, mas choveu.", "Fomos ao litoral, mas choveu"), ("Litoral norte.", "Litoral norte")))
 
     def test_numbers(self):
         for said, written in (

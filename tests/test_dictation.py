@@ -71,6 +71,9 @@ class Compose(unittest.TestCase):
                         ("Pois é...", "tudo certo", " tudo certo"), ("Oi (", "tudo certo", "tudo certo"), ("(", "tudo certo", "Tudo certo"), (None, "tudo certo", "tudo certo")))
 
     def test_literal_writes_the_word(self):
+        self.check(PT, (("", "no que se refere à vírgula e ao ponto final", "No que se refere à vírgula e ao ponto final"),
+                        ("", "falta um ponto de interrogação", "Falta um ponto de interrogação"), ("", "em dois pontos da cidade", "Em dois pontos da cidade"),
+                        ("", "comprei pão vírgula leite dois pontos", "Comprei pão, leite:")))
         self.check(PT, (("Oi", "literal vírgula", " vírgula"), ("Oi", "literal confirmar", " confirmar"), ("Oi", "literal", " literal"),
                         ("", "a palavra literal vírgula é curta", "A palavra vírgula é curta")))
 

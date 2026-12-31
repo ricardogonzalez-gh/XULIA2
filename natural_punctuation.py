@@ -7,6 +7,8 @@ aprovecha aquí:
     no pone nada. Por eso el punto no se escribe al callarse, sino al empezar la frase siguiente;
   - oída cada oración por separado, distingue la pregunta de la afirmación;
   - con las pausas más largas de lo que fueron, encuentra más finales. Se alargan en el audio, no hay que esperarlas.
+Lo que no se oye lo dicen las palabras: la coma de "mas" y de "ou seja", y la exclamación de "que bom", que el modelo no
+conoce.
 
 Oír tres veces la frase tardaría el triple; se hace a la vez, y casi todo cabe en el silencio con el que termina.
 Todo se hace con el audio en memoria; aquí no se guarda ni se envía nada.
@@ -25,6 +27,8 @@ LONG_PAUSE = 0.45           # s: de aquí en adelante, una coma del modelo suele
 TAIL, HEAD = 5.0, 3.0       # s de la frase anterior y de la nueva que se oyen juntas
 SHORTEST_SENTENCE = 3       # palabras
 VOICE = 0.3
+LONG_SILENCE = 4.0          # s callado entre dos frases: ya no es buscar una palabra
+LONG_SENTENCE = 8           # palabras
 WAIT = 1.2                  # s que se espera por la puntuación desde que se saben las palabras; en un equipo lento, sin ella
 
 # lo que sigue a una coma, no a un punto; y lo que no puede ser la última palabra de una oración
@@ -40,13 +44,61 @@ _OPENS = {"pt": "a o as os um uma eu ele ela você vocês nós eles elas isso is
                 "cuándo como cómo donde dónde pero después ahora ayer hoy mañana vamos voy creo puede podemos necesito también entonces por para en"}
 # empieza así y es pregunta, aunque se diga sin entonación
 _ASKS = {"pt": r"(qual|quais|cadê|por que|será que|quanto custa|quantos|quantas)\b", "es": r"(cuál|cuáles|por qué|cuánto cuesta|cuántos|cuántas)\b"}
+# una exclamación por lo que dice, y solo si no dice nada más
+_EXCLAIMS = {"pt": r"parabéns( \S+){0,4}|feliz (natal|aniversário|páscoa|ano novo)( \S+){0,4}|boas festas( \S+){0,3}|nossa|uau|oba|eba|viva|socorro|"
+                   r"que (bom|ótimo|ótima|legal|lindo|linda|maravilha|delícia|alegria|pena|absurdo|vergonha|horror|susto|incrível|boa notícia)( que( \S+){1,5})?",
+             "es": r"felicidades( \S+){0,4}|feliz (navidad|cumpleaños|año nuevo)( \S+){0,4}|socorro|qué (bien|bueno|bonito|bonita|maravilla|alegría|pena|"
+                   r"vergüenza|horror|susto)( que( \S+){1,5})?"}
+# tras un silencio largo, quien empieza así ha empezado otra oración
+_STARTS = {"pt": "eu ele ela eles elas você vocês nós isso isto esse essa este esta agora já vou vamos acho preciso precisamos falta",
+           "es": "yo él ella ellos ellas usted ustedes nosotros eso esto ese esa este esta ahora ya voy vamos creo necesito necesitamos falta"}
+_ALWAYS_STARTS = {"pt": r"será que|cadê", "es": r"será que"}
+_UNFINISHED = {"pt": "se quando embora como enquanto caso", "es": "si cuando aunque como mientras"}      # "quando cheguei" pide algo más
+
+# (lo que lleva coma delante, palabras que tiene que haber antes)
+_COMMA_BEFORE = {"pt": ((r"mas|porém|contudo|todavia|entretanto|no entanto|ou seja|ou melhor", 2), (r"por exemplo|aliás", 1), (r"inclusive|principalmente", 4)),
+                 "es": ((r"pero|sin embargo|o sea|mejor dicho", 2), (r"por ejemplo", 1))}
+_NO_COMMA_AFTER = {"pt": "e é são era foi está estão nem ou mas um que muito mais como tipo igual pior",
+                   "es": "y e es son era fue está están ni o pero un que muy más como igual peor"}
+# y detrás: siempre, o si empieza la oración
+_COMMA_BEHIND = {"pt": r"ou seja|ou melhor|por exemplo|aliás", "es": r"o sea|mejor dicho|por ejemplo"}
+_OPENING = {"pt": r"além disso|no entanto|entretanto|mesmo assim|ainda assim", "es": r"además|sin embargo|aun así"}
+_NOT_THAT = {"pt": r"ou seja (?:o que|quem|qual|quando|como|onde|lá)\b|ou melhor (?:que|do que|ainda)\b|além disso (?:que|tudo|aí)\b", "es": r"o sea (?:lo que|quien|cual)\b"}
+# tras una pausa, estas también
+_AFTER_A_PAUSE = {"pt": r"mas|porém|contudo|todavia|entretanto|no entanto|ou seja|ou melhor|por exemplo|aliás|inclusive|principalmente|especialmente|sobretudo|"
+                        r"só que|então|porque|pois",
+                  "es": r"pero|sin embargo|o sea|mejor dicho|por ejemplo|sobre todo|especialmente|entonces|porque|pues"}
+_ASIDE = {"pt": r"quero dizer|quer dizer|ou seja|ou melhor|aliás|por exemplo", "es": r"quiero decir|o sea|mejor dicho|por ejemplo"}
+
+
+def with_commas(text, language):
+    """Las comas que piden las propias palabras: "chegou mas saiu" -> "chegou, mas saiu". Donde ya hay un signo, no toca nada."""
+    language = language[:2]
+    if language not in _COMMA_BEFORE:
+        return text
+    never, no_comma = re.compile(_NOT_THAT[language], re.I), _NO_COMMA_AFTER[language].split()
+
+    def before(needed):
+        def comma(found):
+            sentence = re.split(r"[.?!,]", text_now[:found.start()])[-1].split()
+            alternative = found.group(1).lower() == "ou seja" and re.search(r"\bseja\b", text_now[:found.start()], re.I)
+            if len(sentence) < needed or sentence[-1].lower() in no_comma or alternative or never.match(text_now, found.start(1)):
+                return found.group()
+            return ", " + found.group(1)
+        return comma
+    for pattern, needed in _COMMA_BEFORE[language]:
+        text_now = text
+        text = re.sub(rf"(?<=\w) ({pattern})\b", before(needed), text, flags=re.I)
+    text_now = text
+    return re.sub(rf"(?:(?:(?<=^)|(?<=[.?!,] ))(?:{_COMMA_BEHIND[language]})|(?:(?<=^)|(?<=[.?!] ))(?:{_OPENING[language]}))\b(?= \w)",
+                  lambda found: found.group() + ("" if never.match(text_now, found.start()) else ","), text, flags=re.I)
 
 
 class Heard:
-    """Una frase dictada. `end`: el signo que se oyó al final ("." o "?", "" si quedó a medias). `joint`: el que toca entre
-    la frase anterior (`previous`) y esta; None si no se sabe. `tail`: el audio con el que se comparará la siguiente."""
-    def __init__(self, text, end="", joint=None, tail=None, previous=None):
-        self.text, self.end, self.joint, self.tail, self.previous = text, end, joint, tail, previous
+    """Una frase dictada. `end`: el signo que se oyó al final (".", "?" o "!", "" si quedó a medias). `joint`: el que toca entre
+    la frase anterior (`previous`) y esta; None si no se sabe. `tail`: el audio con el que se comparará la siguiente. `at`: cuándo acabó."""
+    def __init__(self, text, end="", joint=None, tail=None, previous=None, at=0.0):
+        self.text, self.end, self.joint, self.tail, self.previous, self.at = text, end, joint, tail, previous, at
 
 
 class _Word:
@@ -87,6 +139,7 @@ class _Listening:
     def __init__(self, samples, previous, plain):
         self.samples, self.previous, self.plain = samples, previous, plain
         self.longer = self.places = self.stretched = self.joint = None
+        self.at = time.monotonic()
 
 
 class NaturalPunctuation:
@@ -98,7 +151,11 @@ class NaturalPunctuation:
         self._joins = set(_JOINS.get(language[:2], "").split())
         self._not_last = set(_NOT_LAST.get(language[:2], "").split())
         self._opens = set(_OPENS.get(language[:2], "").split())
-        self._asks = re.compile(_ASKS.get(language[:2], r"(?!)"), re.I)
+        self._starts = set(_STARTS.get(language[:2], "").split())
+        self._unfinished = set(_UNFINISHED.get(language[:2], "").split())
+        self._language = language
+        self._asks, self._exclaims, self._after_a_pause, self._aside, self._always_starts = (
+            re.compile(rf"(?:{table.get(language[:2], '(?!)')})", re.I) for table in (_ASKS, _EXCLAIMS, _AFTER_A_PAUSE, _ASIDE, _ALWAYS_STARTS))
 
     def pauses(self, samples):
         """[(inicio, fin)] en muestras de los silencios que quedan entre dos palabras."""
@@ -150,6 +207,35 @@ class NaturalPunctuation:
         mark = before[-1].mark
         return "." if self._is_sentence_end(before, after, mark, LONG_PAUSE) else mark
 
+    def _sentence_so_far(self, heard):
+        """Las palabras de la oración que `heard` deja sin terminar, aunque empezara varias frases antes."""
+        words = []
+        while heard is not None:
+            pieces = re.split(r"[.?!]", heard.text)
+            words = pieces[-1].split() + words
+            if len(pieces) > 1 or heard.joint not in ("", ","):
+                break
+            heard = heard.previous
+        return words
+
+    def _joint_by_words(self, previous, text, silence, heard=""):
+        """Tras una pausa en la que solo se oyó `heard` (nada, o una coma), el signo que piden las palabras."""
+        said = self._sentence_so_far(previous)
+        last, first = _bare(said[-1]) if said else "", _bare(text.split()[0])
+        if not last or last in self._not_last:
+            return heard
+        if self._always_starts.match(text) or self._exclaims.fullmatch(" ".join(map(_bare, text.split()))) or (previous.end == "!" and first in self._starts):
+            return "."
+        if heard:
+            return heard
+        if re.match(rf"(?:{self._after_a_pause.pattern})\b", text, re.I):
+            return ","
+        if self._aside.fullmatch(" ".join(map(_bare, said))) and first not in self._not_last and first not in ("é", "es"):
+            return ","
+        if silence >= LONG_SILENCE and first in self._starts and len(said) >= LONG_SENTENCE and _bare(said[0]) not in self._unfinished:
+            return "."
+        return ""
+
     def begin(self, data, previous=None):
         """Empieza a oír la frase (16 kHz, 16 bits). `previous`: el Heard de la anterior."""
         samples = numpy.frombuffer(data, numpy.int16)
@@ -189,8 +275,11 @@ class NaturalPunctuation:
         alone, begin = {}, 0.0
         for first, last, place in sentences + [(first, len(words), None)]:
             end = place[1] if place else len(longer) / RATE
-            if self._asks.match(" ".join(map(str, words[first:last]))) or (not place and asked):
+            sentence = " ".join(map(_bare, words[first:last]))
+            if self._asks.match(sentence) or (not place and asked):
                 words[last - 1].mark = "?"
+            elif self._exclaims.fullmatch(sentence):
+                words[last - 1].mark = "!"
             elif sentences:     # cada oración, por separado: es como se distingue la pregunta
                 alone[last - 1] = self._at_once.submit(self._hear, longer[int(begin * RATE):int(end * RATE)])
             if place:
@@ -204,6 +293,12 @@ class NaturalPunctuation:
             end = ""
         words[-1].mark = ""
         joint = answer(listening.joint) if listening.joint else None
-        if joint and previous.end == "?" and joint == ".":
-            joint = "?"
-        return Heard(" ".join(map(str, words)), "." if end == "," else end, joint, samples[-int(TAIL * RATE):], previous)
+        text = " ".join(map(str, words))
+        if joint in ("", ","):      # "um teste (pausa) ou melhor, dois": suena igual que "o melhor"
+            text = re.sub(r"^o(?= melhor,)", "ou", text, flags=re.I)
+        text = with_commas(text, self._language)
+        if joint in ("", ","):
+            joint = self._joint_by_words(previous, text, listening.at - len(samples) / RATE - previous.at, joint)
+        if joint == "." and previous.end in ("?", "!"):
+            joint = previous.end
+        return Heard(text, "." if end == "," else end, joint, samples[-int(TAIL * RATE):], previous, listening.at)
