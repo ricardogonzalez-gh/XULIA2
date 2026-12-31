@@ -1788,6 +1788,9 @@ class VoiceControlAssistant:
         if unknown:     # casi siempre un nombre extranjero: "Vinafzepp". De Google se toma solo esa palabra
             engine, other = self._recognize_audio(audio) if time.time() >= self._google_down_until else ('', '')
             text = spelling.patched(text, unknown, other) if engine == 'google' and other else text
+        if marked is not None and local_dictation.says_the_signs(text, rules, literal):
+            # se oyó "ponto de ixclamação" y ya está corregido: el signo lo dijo la persona, y manda
+            marked, text = None, local_dictation.as_dictated(text, rules, self.language, literal)
         if marked is not None:
             self._punctuated = {**dict(list(self._punctuated.items())[-5:]), text: marked}
         return 'local', text
