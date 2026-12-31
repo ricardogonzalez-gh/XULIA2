@@ -42,7 +42,7 @@ def _pieces(phrase, rules, literal, only_orders):
     return [(text, output) for text, output in pieces if output is not None or text.strip()]
 
 
-def _readable(text):
+def readable(text):
     """Cada programa separa los párrafos a su manera, y las páginas web meten espacios duros y caracteres invisibles."""
     return re.sub("[\u200b\u2060\ufeff]", "", text).replace("\r\n", "\n").translate({13: "\n", 11: "\n", 0x2029: "\n", 0xA0: " "})
 
@@ -50,7 +50,7 @@ def _readable(text):
 class _Page:
     """Lo que se va escribiendo a continuación de `before` (None: no se sabe qué hay antes del cursor)."""
     def __init__(self, before):
-        self.before = None if before is None else _readable(before)
+        self.before = None if before is None else readable(before)
         self.written, self.capital = "", False
 
     @property
