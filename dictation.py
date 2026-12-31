@@ -67,7 +67,7 @@ class _Page:
 
     def words(self, text):
         text = " ".join(text.split())
-        sentence_start = self._tail is not None and _SENTENCE_END.search(self._tail) and not self._tail.rstrip().endswith("...")
+        sentence_start = self._tail is not None and _SENTENCE_END.search(self._tail) and not self._tail.rstrip(" ").endswith("...")
         if self.capital or sentence_start:
             text = re.sub(r"[^\W\d_]", lambda letter: letter.group().upper(), text, count=1) if not text[:1].isdigit() else text
         self.capital = False

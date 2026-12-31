@@ -444,6 +444,16 @@ class Asked(unittest.TestCase):
         self.assertEqual(self.write_down("Tudo", "bem,", "vírgula,", "obrigado."), ("local", "tudo bem vírgula obrigado"))
         self.assertEqual(self.who._punctuated, {})
 
+    def test_a_sign_that_was_misspelled_is_still_said(self):
+        """"Ponto de ixclamação": al corregirlo ya es una orden, y no puede llevar además el punto de la frase de antes."""
+        fixed = lambda text, language: (text.replace("ixclamação", "exclamação"), [])
+        with mock.patch.object(xulia2.spelling, "corrected", fixed):
+            self.write_down("Está", "tudo", "bem.")
+            self.who.last_phrases = [{"text": "Está tudo bem", "heard": self.who._punctuated.pop("está tudo bem")}]
+            for heard, text in ((("Ponto", "de", "ixclamação."), "ponto de exclamação"), (("Eu", "vou,", "ponto", "de", "ixclamação."), "eu vou ponto de exclamação")):
+                self.assertEqual(self.write_down(*heard), ("local", text))
+                self.assertEqual(self.who._punctuated, {})
+
     def test_if_it_fails_the_words_stay(self):
         with mock.patch.object(NaturalPunctuation, "mark", side_effect=RuntimeError("murió")):
             self.assertEqual(self.write_down("Está", "tudo", "bem."), ("local", "está tudo bem"))

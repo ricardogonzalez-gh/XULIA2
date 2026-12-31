@@ -68,7 +68,7 @@ class Compose(unittest.TestCase):
     def test_capital_letter_and_space_follow_what_is_already_written(self):
         self.check(PT, (("", "tudo certo", "Tudo certo"), ("Oi.", "tudo certo", " Tudo certo"), ("Oi. ", "tudo certo", "Tudo certo"), ("Oi\r", "tudo certo", "Tudo certo"),
                         ("Oi", "tudo certo", " tudo certo"), ("Oi\xa0", "tudo certo", "tudo certo"), ("\ufeff", "tudo certo", "Tudo certo"),
-                        ("Pois é...", "tudo certo", " tudo certo"), ("Oi (", "tudo certo", "tudo certo"), ("(", "tudo certo", "Tudo certo"), (None, "tudo certo", "tudo certo")))
+                        ("Pois é...", "tudo certo", " tudo certo"), ("Pois é...\n\n", "tudo certo", "Tudo certo"), ("Oi (", "tudo certo", "tudo certo"), ("(", "tudo certo", "Tudo certo"), (None, "tudo certo", "tudo certo")))
 
     def test_literal_writes_the_word(self):
         self.check(PT, (("", "no que se refere à vírgula e ao ponto final", "No que se refere à vírgula e ao ponto final"),
