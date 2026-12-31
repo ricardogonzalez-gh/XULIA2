@@ -1643,6 +1643,8 @@ class VoiceControlAssistant:
             if chosen:
                 local_commands.choose_engine(engine, use)
                 self.notify(f"{what}: reconocimiento de Google")
+            if use == local_commands.DICTATION:
+                self._natural = None        # son 130 MB
             if 'local' not in self._wanted.values():
                 self._model = None
             return
@@ -1709,24 +1711,32 @@ class VoiceControlAssistant:
     # escribiendo órdenes, y salir sin querer pierde lo dictado.
     MAYBE_AN_EXIT, SURELY_AN_EXIT = 0.2, 0.13
 
-    _natural = None         # (modelo, idioma, NaturalPunctuation)
+    _natural = None         # (modelo, idioma, NaturalPunctuation o None)
+    _one_natural = threading.Lock()     # se prepara al entrar en el dictado, y puede llegar antes la primera frase
     _punctuated = {}        # texto reconocido -> natural_punctuation.Heard, hasta que se escriba
 
     def _natural_punctuation(self, writer):
-        """El que pone la puntuación por la entonación; None si falta con qué."""
-        if SileroVoiceActivityDetector is None or not hasattr(writer, 'hear'):
+        """El que pone los puntos y las comas que no se dicen; None si falta con qué."""
+        if SileroVoiceActivityDetector is None or not hasattr(writer, 'folder'):
             return None
-        import natural_punctuation      # necesita numpy, que viene con el modelo
-        if self._natural is None or self._natural[:2] != (writer, self.language):
-            self._natural = writer, self.language, natural_punctuation.NaturalPunctuation(
-                writer.hear, self.language, SileroVoiceActivityDetector())
-        return self._natural[2]
+        with self._one_natural:
+            if self._natural is None or self._natural[:2] != (writer, self.language):
+                natural = None
+                try:
+                    from natural_punctuation import NaturalPunctuation, TextModel    # necesita numpy, que viene con el modelo
+                    natural = NaturalPunctuation(TextModel(os.path.join(writer.folder, "puntuacion")), SileroVoiceActivityDetector(), self.language)
+                    natural.warm_up()
+                except Exception as exc:
+                    print("Dictado local: los signos hay que decirlos:", type(exc).__name__, exc)
+                self._natural = writer, self.language, natural
+            return self._natural[2]
 
     def _warm_up_dictation(self):
+        writer = self._writer
         try:
-            natural = self._natural is None and self._natural_punctuation(self._writer)
-            if natural:
-                natural.warm_up()
+            if writer is not None and (self._natural is None or self._natural[0] is not writer):
+                self._natural_punctuation(writer)
+                writer.text(bytes(2 * 5 * local_commands.RATE))     # también la primera escucha tarda más
         except Exception as exc:
             print("Dictado local:", type(exc).__name__, exc)
 
@@ -1739,14 +1749,13 @@ class VoiceControlAssistant:
         writer = self._writer
         if writer is None:
             return None
-        hearing = None
         try:
-            data, natural = local_commands.to_16k(audio), self._natural_punctuation(writer)
+            data, natural, result = local_commands.to_16k(audio), self._natural_punctuation(writer), None
             if natural is None:
                 heard = writer.text(data)
             else:
-                hearing = natural.begin(data, self._last_heard())
-                heard = hearing.plain.result().text.strip()
+                result = writer.hear(data)
+                heard = result.text.strip()
         except Exception as exc:
             print("Dictado local:", type(exc).__name__, exc)
             return None
@@ -1766,11 +1775,12 @@ class VoiceControlAssistant:
                 return 'local', exit_phrase
         rules, literal = self.dictation_replacements or [], getattr(self, 'literal_word', None) or 'literal'
         marked = None
-        if hearing is not None and not local_dictation.says_the_signs(heard, rules, literal):
+        if result is not None and not local_dictation.says_the_signs(heard, rules, literal):
             try:
-                marked = natural.finish(hearing)
+                with self._one_natural:
+                    marked = natural.mark(result, data, self._last_heard())
             except Exception as exc:
-                print("Puntuación por la entonación:", type(exc).__name__, exc)
+                print("Dictado local: sin puntuación:", type(exc).__name__, exc)
             if marked is not None:
                 heard = marked.text + (marked.end if marked.end in ("?", "!") else "")
         text = local_dictation.as_dictated(heard, rules, self.language, literal)
@@ -2226,10 +2236,10 @@ class VoiceControlAssistant:
         literal = getattr(self, 'literal_word', 'literal') or 'literal'
         rules, joint, wrong = self.dictation_replacements or [], "", False
         if marked is not None and marked.joint is not None and marked.previous is self._last_heard() and self._follows_the_last(before):
-            joint = marked.joint if self._NO_SIGN_YET.search(before) else ""
-            # la pregunta no había terminado: "¿vienes?" (pausa) "mañana a cenar". Solo si se ve que está ahí
-            wrong = marked.joint == "" and self._ends_as_heard(before)
+            # lo que sigue desmiente la pregunta: "¿vienes?" (pausa) "mañana a cenar". Solo si se ve que está ahí
+            wrong = marked.joint != marked.previous.end and self._ends_as_heard(before)
             before = before[:-1] if wrong else before
+            joint = marked.joint if self._NO_SIGN_YET.search(before) else ""
         elif marked is None and self._ends_as_heard(before) and dictation.compose(phrase, rules, before, literal)[0][0] in ".,;:?!":
             wrong, before = True, before[:-1]       # "ponto final" tras un "?" que se puso solo: vale lo que se dice
         pieces = dictation.compose(phrase, rules, before + joint if joint else before, literal)
@@ -2250,9 +2260,8 @@ class VoiceControlAssistant:
         written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
         self._dictated = (place, ((before or "") + written)[-self.BEFORE_CURSOR:])
         self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before, 'heard': marked})
-        for older in self.last_phrases[-6:-3]:      # el audio, solo el de las últimas
-            if isinstance(older, dict) and older.get('heard'):
-                older['heard'].tail = older['heard'].previous = None
+        if marked is not None:
+            marked.previous = None      # ya no hace falta, y con ella vendrían todas las de antes
         self.notify("Dictado escrito", toast=False)
         if before == "" and written.strip() and place not in self._blind and self._read_before_cursor() == "":
             self._blind.add(place)   # se acaba de escribir ahí y sigue diciendo que está vacío
