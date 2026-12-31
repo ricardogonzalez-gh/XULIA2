@@ -237,29 +237,28 @@ class OpenModel:
     """Texto libre con un modelo de sherpa-onnx (transductor de NeMo): FastConformer, Parakeet..."""
 
     def __init__(self, language, folder=None):
-        self._folder = folder or os.path.join(_FOLDER, "modelos", language)
+        self.folder = folder or os.path.join(_FOLDER, "modelos", language)
         self._recognizer = None
 
     def start(self):
         import sherpa_onnx
-        part = lambda name: (glob.glob(os.path.join(self._folder, name + "*.onnx")) or [""])[0]
+        part = lambda name: (glob.glob(os.path.join(self.folder, name + "*.onnx")) or [""])[0]
         if not part("encoder"):
-            raise RuntimeError(f"no hay un modelo en {self._folder}")
+            raise RuntimeError(f"no hay un modelo en {self.folder}")
         self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"), tokens=os.path.join(self._folder, "tokens.txt"),
+            encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"), tokens=os.path.join(self.folder, "tokens.txt"),
             num_threads=2, model_type="nemo_transducer")
 
-    def hear(self, samples):
+    def hear(self, data):
         """El resultado de sherpa-onnx, con los instantes de cada trozo de palabra. Se puede pedir desde varios hilos."""
         import numpy
         stream = self._recognizer.create_stream()
-        stream.accept_waveform(RATE, samples.astype(numpy.float32) / 32768)
+        stream.accept_waveform(RATE, numpy.frombuffer(data, numpy.int16).astype(numpy.float32) / 32768)
         self._recognizer.decode_stream(stream)
         return stream.result
 
     def text(self, data):
-        import numpy
-        return self.hear(numpy.frombuffer(data, numpy.int16)).text.strip()
+        return self.hear(data).text.strip()
 
 
 class Guess:

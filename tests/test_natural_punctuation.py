@@ -17,7 +17,8 @@ import speech_recognition as sr  # noqa: E402
 
 import natural_punctuation  # noqa: E402
 import xulia2  # noqa: E402
-from natural_punctuation import RATE, Heard, NaturalPunctuation, with_commas, words_of  # noqa: E402
+from local_commands import OpenModel  # noqa: E402
+from natural_punctuation import RATE, Heard, NaturalPunctuation, TextModel, words_of  # noqa: E402
 from tests.test_everyday import assistant  # noqa: E402
 from vocabulary import Vocabulary  # noqa: E402
 
@@ -56,184 +57,136 @@ class Detector:
         return float(abs(numpy.frombuffer(data, numpy.int16)).mean() > WORD / 2)
 
 
-class Marks(unittest.TestCase):
-    """Qué signo se oyó."""
+class Reader:
+    """El que lee las palabras: opina lo que diga `thinks`, {palabra: (coma, punto, interrogación)}. Con estos pesos se hace
+    lo que él opina, salvo tras una pausa larga (punto) o si el que reconoce la voz oyó una interrogación."""
+    between, last = numpy.zeros((14, 4)), numpy.zeros((8, 4))
+    for sign in (1, 2, 3):
+        between[sign, sign] = last[sign, sign] = 1
+    between[6, 2] = between[10, 3] = between[13, 3] = last[7, 3] = 20
 
-    def listen(self, samples, plain, stretched=None, joined=None, alone=(), previous=None, language="pt-BR"):
-        """Cada escucha se reconoce por lo que dura: la de siempre, la alargada, la de las dos frases y la de cada oración."""
-        alone, lock = list(alone), threading.Lock()
+    def __init__(self, **thinks):
+        self.thinks, self.asked = thinks, []
 
-        def hear(asked):
-            if len(asked) == len(samples) and (asked == samples).all():
-                return plain
-            if previous is not None and previous.tail is not None and len(asked) == len(previous.tail) + min(len(samples), 3 * RATE):
-                return joined
-            if stretched is not None and len(asked) > len(samples):
-                return stretched
-            with lock:
-                return alone.pop(0)
-        natural = NaturalPunctuation(hear, language, Detector())
-        return natural.finish(natural.begin(samples.tobytes(), previous))
+    def read(self, words):
+        self.asked.append(list(words))
+        return numpy.array([self.thinks.get(word, (0, 0, 0)) for word in words], float)
+
+
+COMMA, STOP, QUESTION = (0.9, 0, 0), (0, 0.9, 0), (0, 0, 0.9)
+
+
+class Marked(unittest.TestCase):
+    """Qué signo se pone."""
+
+    def mark(self, heard, previous=None, samples=None, language="pt-BR", **thinks):
+        self.reader = Reader(**thinks)
+        samples = sound(len(heard.tokens) / 4) if samples is None else samples
+        return NaturalPunctuation(self.reader, Detector(), language).mark(heard, samples.tobytes(), previous)
 
     def test_words_and_their_signs(self):
         self.assertEqual([str(word) for word in words_of(result("Bom", "dia,", "tudo", "bem?"))], ["Bom", "dia,", "tudo", "bem?"])
         glued = types.SimpleNamespace(tokens=[" rampa", " qu", "Quem", " vai", " Papai", " iPhone"], timestamps=[0, 1, 1.1, 2, 3, 4])
         self.assertEqual([str(word) for word in words_of(glued)], ["rampa", "Quem", "vai", "Papai", "iPhone"])
+        self.assertIsNone(self.mark(result()))
 
-    def test_the_full_stop_waits_and_the_question_does_not(self):
-        for heard, end in (("bem.", "."), ("bem,", "."), ("bem?", "?"), ("bem", ""), ("para.", "")):
-            with self.subTest(heard):
-                marked = self.listen(sound(1.5), result("Está", "tudo", heard))
-                self.assertEqual((marked.text, marked.end, marked.joint), ("Está tudo " + heard.rstrip(".,?"), end, None))
+    def test_inside_a_phrase(self):
+        marked = self.mark(result("O", "carro", "chegou.", "falta", "pagar", "tudo."), carro=COMMA, chegou=STOP, tudo=STOP)
+        self.assertEqual((marked.text, marked.end, marked.joint), ("O carro, chegou. Falta pagar tudo", ".", None))
+        self.assertEqual(self.mark(result("Você", "vem", "eu", "vou"), vem=QUESTION).text, "Você vem? Eu vou")
+        self.assertEqual(self.mark(result("O", "carro,", "chegou.", "Cedo")).text, "O carro chegou Cedo", "lo que se oyó no basta")
 
-    def test_a_question_by_its_words(self):
-        self.assertEqual(self.listen(sound(1.5), result("Qual", "é", "o", "preço.")).end, "?")
-        self.assertEqual(self.listen(sound(1.5), result("Cuál", "es", "el", "precio."), language="es-ES").end, "?")
-        self.assertEqual(self.listen(sound(1.5), result("Qualquer", "um", "serve.")).end, ".")
+    def test_the_last_sign(self):
+        for thinks, end in ((STOP, "."), (QUESTION, "?"), (COMMA, ""), ((0, 0, 0), ""), ((0, 0.4, 0.45), "."), ((0, 0.2, 0.75), "?")):
+            with self.subTest(thinks):
+                marked = self.mark(result("Está", "bem"), bem=thinks)
+                self.assertEqual((marked.text, marked.end), ("Está bem", end))
+        self.assertEqual(self.mark(result("Está", "bem?")).end, "?", "también cuenta lo que se oyó")
 
-    def test_the_question_heard_before_stretching_is_kept(self):
-        marked = self.listen(sound(1.4, -0.3, 1.4), result("Você", "vem", "amanhã?"), result("Você", "vem", "amanhã."))
-        self.assertEqual((marked.text, marked.end), ("Você vem amanhã", "?"))
-
-    def test_a_long_pause_with_a_comma_is_a_full_stop(self):
-        said = ("O", "carro", "chegou,", 0.6, "falta", "pagar", "tudo.")
-        for pause, after, expected in ((0.6, said[4:], "O carro chegou. Falta pagar tudo"), (0.2, said[4:], "O carro chegou, falta pagar tudo"),
-                                       (0.6, ("mas", "falta", "pagar."), "O carro chegou, mas falta pagar"),
-                                       (0.6, ("bem", "cedo."), "O carro chegou, bem cedo")):
-            with self.subTest(pause=pause, after=after):
-                samples = sound(1.4, -pause, 1.4)
-                heard = result(*said[:3], 0.9, *after)
-                self.assertEqual(self.listen(samples, heard, heard, alone=[result("chegou."), result("tudo.")]).text, expected)
-
-    def test_each_sentence_is_heard_apart(self):
-        heard = result("Você", "já", "almoçou,", 0.9, "vou", "pedir", "pizza.")
-        marked = self.listen(sound(1.4, -0.6, 1.4), heard, heard, alone=[result("almoçou?"), result("pizza.")])
-        self.assertEqual((marked.text, marked.end), ("Você já almoçou? Vou pedir pizza", "."))
-
-    def test_a_capital_in_the_middle(self):
-        for word, expected in (("Já", "O carro novo chegou. Já posso buscar"), ("Marina", "O carro novo chegou Marina posso buscar")):
-            samples = sound(3.5)
-            marked = self.listen(samples, result("O", "carro", "novo", "chegou", word, "posso", "buscar."),
-                                 alone=[result("chegou."), result("buscar.")])
-            self.assertEqual(marked.text, expected)
+    def test_what_was_heard_counts(self):
+        for first, second, text in ((0.6, 0.2, "O carro. Chegou cedo"), (0.2, 0.6, "O carro chegou. Cedo"), (0.2, 0.2, "O carro chegou cedo")):
+            with self.subTest(first=first, second=second):
+                heard = result("O", "carro", first, "chegou", second, "cedo")
+                self.assertEqual(self.mark(heard, samples=sound(1.0, -first, 0.5, -second, 0.5)).text, text)
+        self.assertEqual(self.mark(result("Você", "vem?", "eu", "vou")).text, "Você vem? Eu vou")
 
     def test_between_two_phrases(self):
-        """Lo decide el modelo oyendo juntos el final de una y el comienzo de la otra."""
-        tail = sound(2.0)
-        for end, before, after, joint in ((".", "pronto.", ("Falta", "revisar", "tudo"), "."), (".", "pronto,", ("falta", "revisar", "tudo"), "."),
-                                          (".", "pronto,", ("mas", "falta", "revisar"), ","), (".", "pronto", ("ontem", "de", "manhã"), ""),
-                                          (".", "para.", ("Falta", "revisar", "tudo"), ""), ("?", "pronto.", ("Falta", "revisar", "tudo"), "?")):
-            with self.subTest(before=before, after=after):
-                marked = self.listen(sound(1.5), result("Falta", "revisar", "tudo."), joined=result("Ficou", "tudo", before, 0.6, *after),
-                                     previous=Heard("ficou tudo pronto", end, None, tail))
-                self.assertEqual(marked.joint, joint)
+        """Se lee con lo de antes, y lo decide lo que sigue."""
+        for thinks, joint in (((0, 0, 0), ""), (COMMA, ","), (STOP, "."), (QUESTION, "?")):
+            with self.subTest(joint):
+                marked = self.mark(result("Falta", "tudo"), Heard("Ficou pronto", ".", words=["ficou", "pronto"]), pronto=thinks)
+                self.assertEqual((marked.joint, marked.text), (joint, "Falta tudo"))
+                self.assertEqual(self.reader.asked, [["ficou", "pronto", "falta", "tudo"]])
+        marked = self.mark(result("Falta", "tudo"), Heard("Ficou pronto", "?", mark="?", words=["ficou", "pronto"]))
+        self.assertEqual(marked.joint, "?", "el que reconoce la voz oyó una pregunta")
 
-    def after_a_pause(self, before, after, silence=1.0, joined="", chain=(), end="."):
-        """El signo que se pone entre las dos si el modelo oyó `joined`, y cómo queda la segunda."""
-        previous = None
-        for text, joint in chain:
-            previous = Heard(text, ".", joint, None, previous)
-        previous = Heard(before, end, "" if chain else None, sound(2.0), previous, at=time.monotonic() - 1.5 - silence)
-        words = [word + (joined if index == len(before.split()) - 1 else "") for index, word in enumerate(before.split())]
-        marked = self.listen(sound(1.5), result(*after.split()), joined=result(*words, 0.6, *(after if joined else after[0].lower() + after[1:]).split(), step=2.0 / (len(words) + 0.5)),
-                             previous=previous)
-        return marked.joint, marked.text
-
-    def test_the_comma_the_words_ask_for_after_a_pause(self):
-        for before, after, expected in (("Ele chegou", "mas saiu", ","), ("Ele chegou", "especialmente cansado", ","), ("Ele chegou", "de manhã", ""),
-                                        ("Ele disse que", "então vem", ""), ("Quero dizer", "ele chegou", ","), ("Quero dizer", "que chegou", "")):
-            with self.subTest(before=before, after=after):
-                self.assertEqual(self.after_a_pause(before, after)[0], expected)
-
-    def test_what_always_starts_a_sentence(self):
-        for before, after, joined, end, expected in (("Ele chegou", "será que vem", "", ".", "."), ("Ele chegou", "será que vem", ",", ".", "."),
-                                                     ("Ele disse que", "será que vem", "", ".", ""), ("Ele chegou", "que bom", ",", ".", "."),
-                                                     ("Ele chegou", "que bom dia", ",", ".", ","), ("Que bom", "ele chegou", "", "!", "!"),
-                                                     ("Que bom", "que chegou", "", "!", ""), ("Você vem", "você sabe", "", "?", "")):
-            with self.subTest(before=before, after=after, joined=joined):
-                self.assertEqual(self.after_a_pause(before, after, joined=joined, end=end)[0], expected)
-
-    def test_the_best_or_rather(self):
-        self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor, dois testes"), (",", "ou melhor, dois testes"))
-        self.assertEqual(self.listen(sound(2.5), result("Fiz", "um", "teste,", "o", "melhor,", "dois.")).text, "Fiz um teste, ou melhor, dois")
-        self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor dos testes"), ("", "O melhor dos testes"))
-        self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor, na verdade", joined="."), (".", "O melhor, na verdade"))
-
-    def test_a_long_silence_and_another_subject(self):
-        long = "O relatório de ontem ficou pronto de tarde"
-        for before, after, silence, expected in ((long, "falta o outro", 6, "."), (long, "falta o outro", 2, ""), (long, "de verdade", 6, ""),
-                                                 (long, "como seria bom", 6, ""), (long, "na minha opinião", 6, "."), (long, "na minha casa", 6, ""),
-                                                 ("O relatório pronto", "falta outro", 6, ""), ("Quando " + long.lower(), "falta outro", 6, ""),
-                                                 (long + " para", "ele ver", 6, ""),
-                                                 (long, "ele está bom", 1, "."), (long, "ele bom", 1, ""), (long, "hoje está bom", 1, ""),
-                                                 ("O relatório pronto", "ele está bom", 1, ""), ("Quando " + long.lower(), "ele está bom", 1, "")):
-            with self.subTest(before=before, after=after, silence=silence):
-                self.assertEqual(self.after_a_pause(before, after, silence)[0], expected)
-        self.assertEqual(self.after_a_pause("ficou pronto", "ele está bom", 6, chain=[("Oi. O relatório de ontem", "."), ("de manhã", "")])[0], ".")
-        self.assertEqual(self.after_a_pause("ficou pronto", "ele está bom", 6, chain=[("O relatório de ontem de manhã. Isso", ".")])[0], "")
-        self.assertEqual(self.after_a_pause("ficou pronto", "ele está bom", 6, chain=[(long, "."), ("cedo. Isso", "")])[0], "")
+    def test_what_is_kept_for_the_next(self):
+        many = [f"p{number}" for number in range(natural_punctuation.CONTEXT)]
+        before = Heard("", words=many)
+        marked = self.mark(result("Falta", "tudo."), before)
+        self.assertEqual(marked.words, many[2:] + ["falta", "tudo"])
+        self.assertEqual((marked.mark, marked.previous), (".", before))
+        self.assertFalse([name for name, value in vars(marked).items() if isinstance(value, (bytes, numpy.ndarray))], "el audio no se guarda")
 
     def test_an_exclamation_by_its_words(self):
-        for said, end in (("Que bom.", "!"), ("Feliz ano novo para todos.", "!"), ("Que bom que você veio.", "!"), ("Que bom dia para sair.", "."),
-                          ("Nossa casa.", "."), ("Parabéns?", "?"),
-                          ("Felicidades pelo seu aniversário.", "!"), ("Felicidade é importante.", "."), ("E você, o que acha.", "?")):
+        for said, thinks, end in (("Que bom", STOP, "!"), ("Feliz ano novo para todos", STOP, "!"), ("Que bom que você veio", (0, 0, 0), "!"),
+                                  ("Que bom dia para sair", STOP, "."), ("Nossa casa", STOP, "."), ("Que bom", QUESTION, "!"),
+                                  ("Felicidades pelo seu aniversário", STOP, "!"), ("Felicidade é importante", STOP, ".")):
             with self.subTest(said):
-                self.assertEqual(self.listen(sound(1.5), result(*said.split())).end, end)
-
-    def test_an_alternative_question(self):
-        for before, end, after, expected in (("Está quente", "?", "ou está frio", "?"), ("Está quente", ".", "ou está frio", "."), ("Está quente", "?", "o carro parou", ".")):
-            with self.subTest(before=before, end=end, after=after):
-                marked = self.listen(sound(1.5), result(*after.split()[:-1], after.split()[-1] + "."),
-                                     joined=result("Está", "quente.", 1.2, *after.split()), previous=Heard(before, end, None, sound(2.0)))
-                self.assertEqual(marked.end, expected)
+                self.assertEqual(self.mark(result(*said.split()), **{said.split()[-1].lower(): thinks}).end, end)
+        self.assertEqual(self.mark(result("Que", "bom", "eu", "vou"), bom=STOP, vou=STOP).text, "Que bom! Eu vou")
+        self.assertEqual(self.mark(result("Qué", "bien"), language="es-ES", bien=STOP).end, "!")
+        before = Heard("ele disse", ".", words=["ele", "disse"])
+        self.assertEqual(self.mark(result("Que", "bom"), before, bom=STOP).end, ".", "sigue la oración de antes")
+        self.assertEqual(self.mark(result("Que", "bom"), before, disse=STOP, bom=STOP).end, "!")
 
     def test_after_an_exclamation(self):
-        marked = self.listen(sound(1.5), result("Eu", "vou."), joined=result("Que", "bom.", 1.2, "Eu", "vou"), previous=Heard("que bom", "!", None, sound(2.0)))
-        self.assertEqual(marked.joint, "!")
+        for thinks, joint in ((STOP, "!"), (QUESTION, "!"), (COMMA, ","), ((0, 0, 0), "")):
+            with self.subTest(joint):
+                self.assertEqual(self.mark(result("Eu", "vou"), Heard("que bom", "!", words=["que", "bom"]), bom=thinks).joint, joint)
 
-    def test_the_audio_that_is_kept_is_short(self):
-        self.assertLessEqual(len(self.listen(sound(12.0), result("Muito", "longa.")).tail), natural_punctuation.TAIL * RATE)
-
-    def test_a_slow_computer_does_not_wait(self):
-        samples, go = sound(1.4, -0.6, 1.4), threading.Event()
-        self.addCleanup(go.set)
-
-        def hear(asked):
-            if len(asked) > len(samples):
-                go.wait(5)
-            return result("Tudo", "bem.")
-        natural = NaturalPunctuation(hear, "pt-BR", Detector())
-        with mock.patch.object(natural_punctuation, "WAIT", 0.05):
-            started = time.time()
-            self.assertIsNone(natural.finish(natural.begin(samples.tobytes())))
-        self.assertLess(time.time() - started, 1)
+    def test_the_best_or_rather(self):
+        self.assertEqual(self.mark(result("Fiz", "um", "teste", "o", "melhor", "dois"), teste=COMMA, melhor=COMMA).text, "Fiz um teste, ou melhor, dois")
+        before = Heard("fiz um teste", ".", words=["teste"])
+        for thinks, text in ((COMMA, "ou melhor, dois"), (STOP, "O melhor, dois")):
+            self.assertEqual(self.mark(result("O", "melhor", "dois"), before, teste=thinks, melhor=COMMA).text, text)
+        self.assertEqual(self.mark(result("O", "melhor", "dois"), before, teste=COMMA).text, "O melhor dois")
+        self.assertEqual(self.mark(result("O", "melhor", "dois"), before, language="es-ES", teste=COMMA, melhor=COMMA).text, "O melhor, dois")
 
 
-class Commas(unittest.TestCase):
-    """Las que piden las palabras."""
+FOLDER = os.path.join(OpenModel("pt-BR").folder, "puntuacion")
 
-    def check(self, language, cases):
-        for text, expected in cases:
-            with self.subTest(text):
-                self.assertEqual(with_commas(text, language), expected)
 
-    def test_they_are_added(self):
-        self.check("pt-BR", (("chegou cedo mas saiu tarde", "chegou cedo, mas saiu tarde"), ("ficou bom ou seja está pronto", "ficou bom, ou seja, está pronto"),
-                             ("quero frutas por exemplo banana", "quero frutas, por exemplo, banana"), ("Além disso preciso de ajuda", "Além disso, preciso de ajuda"),
-                             ("Chegou. Além disso ficou", "Chegou. Além disso, ficou"), ("perfeita, ou seja do meu jeito", "perfeita, ou seja, do meu jeito"),
-                             ("contratou muita gente este ano principalmente jovens", "contratou muita gente este ano, principalmente jovens")))
-        self.check("es-ES", (("llegó pronto pero se fue", "llegó pronto, pero se fue"), ("quedó bien o sea está listo", "quedó bien, o sea, está listo")))
+@unittest.skipUnless(os.path.exists(os.path.join(FOLDER, "model.onnx")), "el modelo de puntuación no está instalado")
+class Model(unittest.TestCase):
+    """El de verdad, solo con palabras."""
 
-    def test_also_in_what_was_heard(self):
-        natural = NaturalPunctuation(lambda samples: result("Chegou", "cedo", "mas", "saiu."), "pt-BR", Detector())
-        self.assertEqual(natural.finish(natural.begin(sound(1.5).tobytes())).text, "Chegou cedo, mas saiu")
+    @classmethod
+    def setUpClass(cls):
+        cls.natural = NaturalPunctuation(TextModel(FOLDER), Detector(), "pt-BR")
 
-    def test_they_are_not(self):
-        same = ("mas eu não quero", "chegou, mas saiu", "Chegou. Mas saiu", "um mas não resolve", "seja hoje ou seja amanhã", "Ou seja o que for eu vou",
-                "está igual ou melhor que antes", "além disso tudo ele veio", "foi feito principalmente para você", "gosto principalmente de uva",
-                "isso é por exemplo um erro", "comprei pão, por exemplo", "muitas masmorras escuras")
-        self.check("pt-BR", [(text, text) for text in same])
-        self.check("fr-FR", [("il vient mas non", "il vient mas non")])
+    def dictate(self, *phrases):
+        """Las frases tal como quedan escritas, con el signo que las separa."""
+        page, before = "", None
+        for phrase in phrases:
+            heard = self.natural.mark(result(*phrase.split()), sound(1.0).tobytes(), before)
+            page, before = page + (heard.joint or "") + " " + heard.text, heard
+        return page.strip() + before.end
+
+    def test_sentences(self):
+        for said, text in ((("o relatório ficou pronto ontem mas falta a assinatura do diretor",), "o relatório ficou pronto ontem, mas falta a assinatura do diretor."),
+                           (("onde você deixou a chave do carro",), "onde você deixou a chave do carro?"),
+                           (("amanhã eu preciso levar o carro", "para a oficina do centro"), "amanhã eu preciso levar o carro para a oficina do centro."),
+                           (("a reunião terminou muito tarde", "ninguém quis jantar depois"), "a reunião terminou muito tarde. ninguém quis jantar depois.")):
+            with self.subTest(said):
+                self.assertEqual(self.dictate(*said), text)
+
+    def test_pieces_of_words(self):
+        reader = self.natural._model
+        names = {number: piece for piece, number in reader._number.items()}
+        self.assertEqual("".join(names[number].replace("##", "") for number in reader._pieces("confrontá-lo")), "confrontá-lo")
+        self.assertEqual([names[number] for number in reader._pieces("漢字")], ["[UNK]"])
+        self.assertEqual(reader.read(["um"] * 200).shape, (200, 3))
 
 
 class Written(unittest.TestCase):
@@ -260,7 +213,7 @@ class Written(unittest.TestCase):
     def say(self, text, end=".", joint=None):
         """Una frase que se oyó con esos signos; `joint` la separa de la que se dictó antes."""
         if joint is not None or end is not None:
-            self.who._punctuated = {text: Heard(text, end, joint, numpy.zeros(10), self.who._last_heard())}
+            self.who._punctuated = {text: Heard(text, end, joint, self.who._last_heard())}
         with contextlib.redirect_stdout(io.StringIO()):
             self.who._handle_command(text)
         return self.page
@@ -290,13 +243,26 @@ class Written(unittest.TestCase):
 
     def test_if_the_other_phrase_was_not_the_one_compared(self):
         self.say("o relatório ficou pronto")
-        self.who._punctuated = {"falta revisar": Heard("falta revisar", ".", ".", None, Heard("otra"))}
+        self.who._punctuated = {"falta revisar": Heard("falta revisar", ".", ".", Heard("otra"))}
         self.assertEqual(self.say("falta revisar", end=None), "O relatório ficou pronto falta revisar")
 
     def test_a_question_that_was_not_over(self):
         self.say("você vem?", end="?")
         self.assertEqual(self.say("amanhã jantar?", end="?", joint=""), "Você vem amanhã jantar?")
-        self.assertEqual(self.say("eu cozinho", joint=","), "Você vem amanhã jantar? Eu cozinho", "una coma no quita la pregunta")
+        self.assertEqual(self.say("eu cozinho", joint="?"), "Você vem amanhã jantar? Eu cozinho")
+
+    def test_what_follows_corrects_the_question(self):
+        for joint, page in ((",", "Você vem, eu cozinho"), (".", "Você vem. Eu cozinho"), ("", "Você vem eu cozinho"), ("?", "Você vem? Eu cozinho")):
+            with self.subTest(joint):
+                self.page, self.who.last_phrases, self.who._dictated = "", [], None
+                self.say("você vem?", end="?")
+                with mock.patch.object(self, "press", wraps=self.press) as pressed, mock.patch.object(xulia2.pyautogui, "press", pressed):
+                    self.assertEqual(self.say("eu cozinho", joint=joint), page)
+                self.assertEqual(pressed.call_count, 0 if joint == "?" else 1, "lo que ya está bien no se toca")
+
+    def test_a_question_that_is_known_later(self):
+        self.say("você vem")
+        self.assertEqual(self.say("eu cozinho", joint="?"), "Você vem? Eu cozinho")
 
     def test_an_exclamation_that_was_not_over(self):
         self.say("que bom!", end="!")
@@ -318,7 +284,7 @@ class Written(unittest.TestCase):
     def test_what_was_dictated_is_not_kept(self):
         for text in ("um", "dois", "três", "quatro", "cinco"):
             self.say(text, joint="")
-        self.assertEqual([phrase["heard"].previous is None for phrase in self.who.last_phrases], [True, True, False, False, False])
+        self.assertEqual([phrase["heard"].previous for phrase in self.who.last_phrases], [None] * 5)
 
     def test_dictation_mode_is_not_text(self):
         for said in ("modo ditado", "Modo de talho.", "módulo ditado"):
@@ -387,28 +353,45 @@ class Asked(unittest.TestCase):
         self.who.dictation_replacements = self.who._load_replacements_from_file(os.path.join(ROOT, "patterns.pt-BR.txt"))
         self.who._exits = Vocabulary({key: self.who.commands[key] for key in self.who._ALSO_BY_SOUND}, "pt-BR")
         self.who._recognize_audio = mock.Mock(return_value=("google", ""))
+        self.reader, self.folders = Reader(bem=STOP, bom=STOP, quando=QUESTION), []
+        for patch in (mock.patch.object(xulia2, "SileroVoiceActivityDetector", Detector),
+                      mock.patch.object(natural_punctuation, "TextModel", lambda folder: self.folders.append(folder) or self.reader)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def writer(self, *heard):
+        self.listened = []
+        hear = lambda data: self.listened.append(len(data)) or result(*heard)
+        return types.SimpleNamespace(folder="carpeta", hear=hear, text=lambda data: hear(data).text)
 
     def write_down(self, *heard):
-        self.who._writer = types.SimpleNamespace(hear=lambda samples: result(*heard))
-        patch = mock.patch.object(xulia2, "SileroVoiceActivityDetector", Detector)
-        with patch, contextlib.redirect_stdout(io.StringIO()):
+        self.who._writer = self.writer(*heard)
+        with contextlib.redirect_stdout(io.StringIO()):
             return self.who._write_down(sr.AudioData(sound(1.5).tobytes(), RATE, 2))
 
     def test_the_question_is_written_and_the_stop_remembered(self):
-        self.assertEqual(self.write_down("Está", "tudo", "bem?"), ("local", "está tudo bem?"))
+        self.assertEqual(self.write_down("Você", "vem", "quando."), ("local", "você vem quando?"))
         self.assertEqual(self.write_down("Está", "tudo", "bem."), ("local", "está tudo bem"))
         self.assertEqual(self.who._punctuated["está tudo bem"].end, ".")
+        self.assertEqual(len(self.listened), 1, "se oye una sola vez")
+
+    def test_the_next_phrase_is_read_with_this_one(self):
+        self.write_down("Está", "tudo", "bem.")
+        self.who.last_phrases = [{"text": "Está tudo bem", "heard": self.who._punctuated["está tudo bem"]}]
+        self.write_down("Eu", "vou.")
+        self.assertEqual(self.reader.asked[-1], ["está", "tudo", "bem", "eu", "vou"])
+        self.assertEqual(self.who._punctuated["eu vou"].joint, ".")
 
     def test_it_is_ready_before_the_first_phrase(self):
-        """La primera escucha tarda más: se hace al entrar en el dictado, y solo una vez."""
-        heard = []
-        self.who._writer = types.SimpleNamespace(hear=lambda samples: heard.append(len(samples)) or result("Um"))
-        with mock.patch.object(xulia2, "SileroVoiceActivityDetector", Detector):
+        """La primera vez tarda más: se hace al entrar en el dictado, y solo una vez."""
+        self.who._writer = self.writer("Um")
+        for _ in range(2):
             self.who._warm_up_dictation()
-            self.assertEqual(len(heard), 3)
-            self.who._warm_up_dictation()
-        self.assertEqual(len(heard), 3)
-        self.assertIsNotNone(self.who._natural)
+            self.assertEqual((len(self.listened), len(self.reader.asked)), (1, 1))
+        self.assertEqual(self.folders, [os.path.join("carpeta", "puntuacion")])
+        self.who._writer = self.writer("Um")
+        self.who._warm_up_dictation()
+        self.assertEqual(len(self.folders), 2, "otro modelo, otra puntuación")
         self.who._writer = None
         self.who._warm_up_dictation()
         with mock.patch.object(self.who, "_warm_up_dictation") as ready, contextlib.redirect_stdout(io.StringIO()):
@@ -419,6 +402,40 @@ class Asked(unittest.TestCase):
                 time.sleep(0.01)
             ready.assert_called_once()
 
+    def test_two_threads_do_not_load_it_twice(self):
+        def slow(folder):
+            self.folders.append(folder)
+            time.sleep(0.1)
+            return self.reader
+        writer = self.writer("Um")
+        with mock.patch.object(natural_punctuation, "TextModel", slow):
+            threads = [threading.Thread(target=self.who._natural_punctuation, args=(writer,)) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(len(self.folders), 1)
+
+    def test_without_its_model_the_signs_are_said(self):
+        with mock.patch.object(natural_punctuation, "TextModel", side_effect=FileNotFoundError("vocab.txt")) as missing:
+            self.assertEqual(self.write_down("Está", "tudo", "bem."), ("local", "está tudo bem"))
+            writer = self.who._writer
+            for _ in range(2):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.who._write_down(sr.AudioData(sound(1.5).tobytes(), RATE, 2))
+            self.assertIs(self.who._writer, writer)
+            missing.assert_called_once()
+        self.assertEqual(self.who._punctuated, {})
+
+    def test_google_does_not_keep_it_in_memory(self):
+        self.who._writer = self.writer("Um")
+        self.who._warm_up_dictation()
+        self.assertIsNotNone(self.who._natural)
+        self.who._wanted, self.who._model = {}, self.who._writer
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.who._use_engine("google", xulia2.local_commands.DICTATION)
+        self.assertEqual((self.who._natural, self.who._writer, self.who._model), (None, None, None))
+
     def test_the_exclamation_is_written(self):
         self.assertEqual(self.write_down("Que", "bom."), ("local", "que bom!"))
 
@@ -428,7 +445,7 @@ class Asked(unittest.TestCase):
         self.assertEqual(self.who._punctuated, {})
 
     def test_if_it_fails_the_words_stay(self):
-        with mock.patch.object(NaturalPunctuation, "finish", side_effect=RuntimeError("murió")):
+        with mock.patch.object(NaturalPunctuation, "mark", side_effect=RuntimeError("murió")):
             self.assertEqual(self.write_down("Está", "tudo", "bem."), ("local", "está tudo bem"))
         self.assertEqual(self.who._punctuated, {})
 
