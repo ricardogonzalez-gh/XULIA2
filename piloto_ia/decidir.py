@@ -39,10 +39,7 @@ TEXTOS = {
             "- Não há ação para outra linha que não a do cursor: \"a linha de cima\", \"a primeira linha\" são \"ninguno\".\n"
             "- Se a frase manda escrever ou mandar mensagem a alguém e não diz por onde, é WhatsApp. Se não fala em mensagem nem "
             "diz a quem (\"escreva bom dia\"), \"ninguno\".\n"
-            "- Em \"texto\", escreva a mensagem como a pessoa a mandaria, com pontuação e sem acrescentar nada que ela não "
-            "disse: de \"avisando que a nota saiu\", \"A nota saiu.\"; de \"dizendo que eu amo ela\", \"Eu te amo.\"; de \"que ele "
-            "esqueceu a chave\", \"Você esqueceu a chave.\"; de \"pedindo a chave\", \"Pode me enviar a chave, por favor?\". O que a "
-            "frase não diz fica vazio, menos \"asunto\", que sempre resume a mensagem.\n"
+            "- Em \"texto\" da mensagem, copie o que a frase diz que ela deve dizer; se não diz nada, deixe vazio.\n"
             "- Para apagar, selecionar ou trocar, copie as palavras da frase tal como foram ditas, em português, sem traduzir."),
         'frase': "Frase: ",
     },
@@ -73,17 +70,14 @@ TEXTOS = {
             "- No hay acción para otra línea que no sea la del cursor: \"la línea de arriba\", \"la primera línea\" son \"ninguno\".\n"
             "- Si la frase manda escribir o enviar un mensaje a alguien y no dice por dónde, es WhatsApp. Si no habla de un "
             "mensaje ni dice a quién (\"escribe buenos días\"), \"ninguno\".\n"
-            "- En \"texto\", escribe el mensaje como lo mandaría la persona, con puntuación y sin añadir nada que no haya "
-            "dicho: de \"avisando que salió la nota\", \"Salió la nota.\"; de \"diciendo que la quiero\", \"Te quiero.\"; de \"que se "
-            "olvidó la llave\", \"Te olvidaste la llave.\"; de \"pidiendo la llave\", \"¿Me puedes enviar la llave, por favor?\". Lo que la "
-            "frase no dice queda vacío, menos \"asunto\", que siempre resume el mensaje.\n"
+            "- En \"texto\" del mensaje, copia lo que la frase dice que debe decir; si no dice nada, déjalo vacío.\n"
             "- Para borrar, seleccionar o cambiar, copia las palabras de la frase tal como se dijeron, en español, sin traducir."),
         'frase': "Frase: ",
     },
 }
 
 
-LARGO = {'para': 60, 'asunto': 80, 'texto': 600, 'por': 200}
+LARGO = {'para': 60, 'texto': 600, 'por': 200}
 
 
 class Decisor:
@@ -121,10 +115,8 @@ class Decisor:
                 'properties': {'comando': {'type': 'string', 'enum': claves},
                                **{campo: {'type': 'string', 'maxLength': largo} for campo, largo in textos.items()}}}
 
-    def decidir(self, frase):
-        """{'comando', 'valor', 'segundos', 'error'}; en una tarea, `valor` es {campo: texto}. No lanza excepciones."""
-        inicio = time.perf_counter()
-        resultado = {'comando': NINGUNO, 'valor': '', 'error': None}
+    def preguntar_json(self, peticion):
+        """(objeto que contestó el modelo, None) o (None, por qué no se pudo)."""
         conexion = None
         try:
             clase = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
@@ -132,13 +124,27 @@ class Decisor:
             cabeceras = {'Content-Type': 'application/json'}
             if self.llave:
                 cabeceras['Authorization'] = 'Bearer ' + self.llave
-            conexion.request('POST', self.base + '/v1/chat/completions',
-                             json.dumps(self.peticion(frase)).encode('utf-8'), cabeceras)
+            conexion.request('POST', self.base + '/v1/chat/completions', json.dumps(peticion).encode('utf-8'), cabeceras)
             respuesta = conexion.getresponse()
             cuerpo = respuesta.read().decode('utf-8', 'replace')
             if respuesta.status != 200:
                 raise ValueError(f"HTTP {respuesta.status}: {cuerpo[:200]}")
-            decision = json.loads(json.loads(cuerpo)['choices'][0]['message']['content'])
+            objeto = json.loads(json.loads(cuerpo)['choices'][0]['message']['content'])
+            if not isinstance(objeto, dict):
+                raise ValueError("no es un objeto")
+            return objeto, None
+        except (OSError, socket.timeout, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        finally:
+            if conexion is not None:
+                conexion.close()
+
+    def decidir(self, frase):
+        """{'comando', 'valor', 'segundos', 'error'}; en una tarea, `valor` es {campo: texto}. No lanza excepciones."""
+        inicio = time.perf_counter()
+        resultado = {'comando': NINGUNO, 'valor': '', 'error': None}
+        decision, resultado['error'] = self.preguntar_json(self.peticion(frase))
+        if decision:
             comando = decision.get('comando')
             # el esquema ya lo impide, pero quien ejecuta no debe fiarse del servidor
             if comando in self.claves:
@@ -148,11 +154,6 @@ class Decisor:
                 resultado['comando'] = comando
                 resultado['valor'] = {c: ' '.join(str(decision.get(c) or '').split())[:LARGO[c]] for c in self.tareas[comando]}
             elif comando != NINGUNO:
-                raise ValueError(f"orden desconocida: {comando!r}")
-        except (OSError, socket.timeout, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
-            resultado['error'] = f"{type(exc).__name__}: {exc}"
-        finally:
-            if conexion is not None:
-                conexion.close()
+                resultado['error'] = f"orden desconocida: {comando!r}"
         resultado['segundos'] = round(time.perf_counter() - inicio, 3)
         return resultado

@@ -30,6 +30,7 @@ import urllib.parse
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'piloto_ia'))
 from comun import NINGUNO, cargar_json, carpeta_privada, guardar_json, leer_json, sin_acentos  # noqa: E402
 from decidir import Decisor  # noqa: E402
+from redactar import Redactor  # noqa: E402
 from servidor import PUERTO, Servidor  # noqa: E402
 import tareas  # noqa: E402
 
@@ -39,6 +40,7 @@ ESPERA = 4            # s: después se avisa y se sigue sin el modelo
 REINTENTO = 30        # s entre intentos de volver a hablar con el modelo
 CADUCA = 6            # s: una decisión más vieja ya no corresponde a lo que la persona ve
 ESPERA_CONFIRMAR = 12
+ESPERA_MENSAJE = 90      # un mensaje hay que leerlo entero antes de contestar
 DIAS_DIARIO = 7
 FRASE_LARGA = 10      # palabras: lo que no es una orden y pasa de aquí es conversación, y al diario va sin el texto
 
@@ -70,7 +72,19 @@ TEXTOS = {
         'ya_habia': "Já havia um texto por enviar nessa conversa: não mexi",
         'revisa': "Confira a tela: não consegui verificar o que ficou escrito",
         'buscando': "Procurando {para}...",
-        'dicta': "Diga a mensagem, ou «sim» para abrir sem texto",
+        'canal_redactar_whatsapp': "WhatsApp para {para}",
+        'canal_redactar_correo': "E-mail para {para}",
+        'empezar': "Diga «sim» e conte com calma o que quer dizer, ou já comece a falar",
+        'ofrecer': "«sim» para deixar escrito, sem enviar. Ou diga o que mudar: «mais carinhosa», «acrescenta que...». «Quero ditar» para falar com calma",
+        'oigo': "Fale com calma, sem pressa: pode parar e continuar",
+        'oigo_como': "«pronto» quando acabar. «Risca isso» tira a última parte. «Cancelar» sai",
+        'escribiendo': "Escrevendo a mensagem...",
+        'revisar': "«sim» para deixar escrito, sem enviar. Ou diga o que mudar: «mais curta», «mais comprida», «acrescenta que...», «voltar», «do jeito que eu falei». «Quero ditar» para falar mais",
+        'sin_redactor_cambio': "A IA não respondeu: a mensagem ficou como estava",
+        'sin_redactor': "A IA não respondeu: ficou o que você falou",
+        'sin_cambio': "Não entendi o que mudar na mensagem",
+        'que_cambio': "O que você quer mudar?",
+        'guardado': "Mensagem guardada por enquanto. Para voltar a ela, diga «recuperar mensagem»",
         'no_abrio': "Não consegui abrir o navegador",
         'tarea_borrar_texto': "apagar «{texto}»", 'tarea_seleccionar_texto': "selecionar «{texto}»",
         'tarea_cambiar_texto': "trocar «{texto}» por «{por}»", 'donde': "{accion} em: {trozo}",
@@ -98,7 +112,19 @@ TEXTOS = {
         'ya_habia': "Ya había un texto sin enviar en esa conversación: no lo toqué",
         'revisa': "Revisa la pantalla: no pude comprobar lo que quedó escrito",
         'buscando': "Buscando a {para}...",
-        'dicta': "Di el mensaje, o «sí» para abrir sin texto",
+        'canal_redactar_whatsapp': "WhatsApp para {para}",
+        'canal_redactar_correo': "Correo para {para}",
+        'empezar': "Di «sí» y cuenta con calma lo que quieres decir, o empieza ya a hablar",
+        'ofrecer': "«sí» para dejarlo escrito, sin enviar. O di qué cambiar: «más cariñoso», «añade que...». «Quiero dictar» para hablar con calma",
+        'oigo': "Habla con calma, sin prisa: puedes parar y seguir",
+        'oigo_como': "«listo» al acabar. «Tacha eso» quita la última parte. «Cancelar» sale",
+        'escribiendo': "Escribiendo el mensaje...",
+        'revisar': "«sí» para dejarlo escrito, sin enviar. O di qué cambiar: «más corto», «más largo», «añade que...», «volver», «como lo dije». «Quiero dictar» para hablar más",
+        'sin_redactor_cambio': "La IA no contestó: el mensaje quedó como estaba",
+        'sin_redactor': "La IA no contestó: quedó lo que dijiste",
+        'sin_cambio': "No entendí qué cambiar en el mensaje",
+        'que_cambio': "¿Qué quieres cambiar?",
+        'guardado': "Mensaje guardado por ahora. Para volver a él, di «recuperar mensaje»",
         'no_abrio': "No pude abrir el navegador",
         'tarea_borrar_texto': "borrar «{texto}»", 'tarea_seleccionar_texto': "seleccionar «{texto}»",
         'tarea_cambiar_texto': "cambiar «{texto}» por «{por}»", 'donde': "{accion} en: {trozo}",
@@ -171,7 +197,7 @@ class IA:
         self._servidor = None
         self._hilo = None
         self._fin = threading.Event()
-        self._cerrojo = threading.Lock()
+        self._cerrojo, self._turno = threading.Lock(), threading.Lock()
 
     # --- modo ---
     @property
@@ -255,6 +281,12 @@ class IA:
         if servidor:
             servidor.__exit__()
 
+    def redactar(self, clave, para, dicho, actual='', ahora=''):
+        """El mensaje ya escrito (ver redactar.py). Tarda segundos: se llama desde otro hilo."""
+        redactor = Redactor(self.config['servidor'], codigo(self._idioma()), llave=self.config['llave'])
+        with self._turno:
+            return redactor.redactar('WhatsApp' if clave == 'redactar_whatsapp' else 'E-mail', para, dicho, actual, ahora)
+
     def preguntar(self, texto, epoca, ventana):
         self._cola.put((texto, epoca, ventana, time.time()))
 
@@ -287,7 +319,8 @@ class IA:
                 texto, epoca, ventana, momento = cola.get(timeout=0.5)
             except queue.Empty:
                 continue
-            d = decidir(texto, ESPERA)
+            with self._turno:       # el modelo atiende una pregunta cada vez: esperar turno no es que no conteste
+                d = decidir(texto, ESPERA)
             if fin.is_set():
                 return
             if d['error']:

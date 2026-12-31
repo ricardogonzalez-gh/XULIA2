@@ -90,6 +90,8 @@ class Assistant(Base):
         a = self.assistant(mode=mode)
         a._handle_command('manda uma mensagem pra maria silva dizendo que vou atrasar')
         self.answer(a, task, data)
+        if task != 'buscar_internet' and data['texto']:
+            self.written(a)
         return a
 
     def test_nothing_opens_without_a_yes(self):
@@ -99,7 +101,7 @@ class Assistant(Base):
                 a = self.suggest(mode)
                 self.assertEqual(self.opened, [], mode)
                 self.assertIn('Maria Silva', a._ia_notice[0][0])
-                self.assertIn('vou atrasar', a._ia_notice[0][0])
+                self.assertIn('vou atrasar', a._ia_notice[0][1])
                 a._handle_command(reply)
                 self.assertEqual(len(self.opened), count, (mode, reply))
                 self.assertEqual(self.ran, [])      # ni Enter ni ningún otro comando: enviar es de la persona

@@ -55,6 +55,7 @@ import dictation
 import everyday
 from help_sheet import HelpSheet
 import ia
+import message_composer
 import web_drafts
 import app_switch
 import open_menu
@@ -428,7 +429,7 @@ class VoiceControlAssistant:
         self._phrase_queue = Queue()
         self._google = GoogleSpeech(self.recognizer)
         self._listener = PhraseListener(self._recognize_phrase, self._phrase_is_complete,
-                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started,
+                                        lambda: self.active and (self.dictation_mode or self._compose is not None), on_voice=self._voice_started,
                                         may_go_on=self._may_go_on)
         self._mic_failed = False          # ya se avisó de que el micrófono no responde
         self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
@@ -1092,6 +1093,7 @@ class VoiceControlAssistant:
             accent=bool(getattr(self, 'pending_accent', None)),
             scroll=bool(self._scroller.direction),
             no_mic=getattr(self, '_mic_failed', False),
+            message=self._compose is not None,
         )
         # fichas por orden de importancia: lo que sigue "armado" y afectará a lo próximo que se haga
         chips = []
@@ -1360,7 +1362,7 @@ class VoiceControlAssistant:
         try:
             display = (text or "")[:50]
             eng = (engine or "unknown")
-            if getattr(self, 'dictation_mode', False):
+            if getattr(self, 'dictation_mode', False) or self._compose:
                 # lo dictado es texto privado: ni en el aviso (que Windows guarda en su centro de
                 # notificaciones) ni en la consola
                 print(f"Xulia2: [{eng}] dictado, {len(text or '')} caracteres")
@@ -1521,6 +1523,8 @@ class VoiceControlAssistant:
             try:
                 if isinstance(text, ia.Decision):
                     self._handle_ia_decision(text)
+                elif callable(text):        # el mensaje que escribió la IA
+                    text()
                 else:
                     started, private = time.time(), self._is_private()
                     self._handle_command(text)
@@ -1610,7 +1614,7 @@ class VoiceControlAssistant:
         audio = self.speaker.without_own_voice(audio, captured_end)
         if audio is None:
             return None
-        if self.active and self.dictation_mode:     # cualquier frase vale: la lista cerrada aquí no entra
+        if self.active and (self.dictation_mode or self._compose):     # cualquier frase vale: la lista cerrada aquí no entra
             return self._write_down(audio) or self._recognize_audio(audio)
         local = self._local
         if local is None or not local.ready:
@@ -1806,6 +1810,8 @@ class VoiceControlAssistant:
         es texto y vale la mejor."""
         if self._ia_confirm and time.time() < self._ia_confirm[3]:
             return False    # contestando a la IA no se busca otra versión: de "sim" también manda "fim", que es una tecla
+        if self.active and self._compose:
+            return False
         if self.active and self.dictation_mode:
             return next(self._whole_commands(text, ('dictation_off',)), None) is not None
         if not self.active:
@@ -1908,6 +1914,9 @@ class VoiceControlAssistant:
 
     _spelling_from_dictation = False
     _dictated = None         # ((ventana, título), final de lo escrito), para donde no se puede leer el texto
+    _compose = None          # Composer: el mensaje que se está contando (ver message_composer.py)
+    _compose_kept = None     # el último, por si no llegó a su sitio
+    _compose_heard = 0
     _ia_confirm = None       # (comando, valor, ventana, hasta) a la espera de un «sí»
     help_sheet = None        # la tarjeta «¿Qué puedo decir?»; la crea __init__
     _HELP_CANCEL = re.compile(r"\s*(?:cancelar|cerrar|fechar)\W*", re.I)
@@ -1951,6 +1960,11 @@ class VoiceControlAssistant:
                 pass
             return
         if getattr(self, '_correction_window', None) is not None and self._handle_correction_command(stripped, normalized):
+            return
+        if self._compose and self._compose_hear(text, stripped):
+            return
+        if self._compose_kept and ia.sin_acentos(stripped) in message_composer.RECOVER:
+            self._start_composing(self._compose_kept)
             return
         # La IA preguntó y espera un «sí»; cualquier otra frase cancela la pregunta y sigue su camino
         if getattr(self, '_ia_confirm', None) and self._handle_ia_answer(stripped):
@@ -2011,7 +2025,7 @@ class VoiceControlAssistant:
     def _is_private(self):
         """Lo que no va nunca al diario: dictar, deletrear, corregir y lo que se dice con el asistente desactivado."""
         return bool(not getattr(self, 'active', False) or getattr(self, 'dictation_mode', False) or getattr(self, 'spell_mode', False)
-                    or getattr(self, '_correction_window', None))
+                    or getattr(self, '_correction_window', None) or self._compose)
 
     def _ia_say(self, key):
         self.notify(self.ia.texto(key))
@@ -2031,7 +2045,7 @@ class VoiceControlAssistant:
             self._ia_say('sin_respuesta')
             return
         # desde que se dijo la frase cambió algo: la decisión ya no corresponde a lo que la persona ve
-        stale = (mode == 'no' or not self.active or self.dictation_mode or self.spell_mode or decision.epoca != self._ia_epoch
+        stale = (mode == 'no' or not self.active or self.dictation_mode or self.spell_mode or self._compose or decision.epoca != self._ia_epoch
                  or time.time() - decision.momento > ia.CADUCA or self._correction_window is not None)
         if stale:
             print("IA: decisión descartada")
@@ -2043,6 +2057,9 @@ class VoiceControlAssistant:
             self._command_not_recognized(decision.texto)
             return
         self.ia.anotar(decision.texto, sugerencia=key, valor=value)
+        if self._is_message(key):
+            self._offer_message(key, value, decision)
+            return
         action = self.ia.accion(key, value)
         if key in ia.tareas.EDICION:
             where = self._editor.find(value['texto'])
@@ -2056,16 +2073,134 @@ class VoiceControlAssistant:
             until = time.time() + ia.ESPERA_CONFIRMAR
             self._ia_confirm = (key, value, decision.ventana, until)
             self._ia_notice = ((self.ia.texto('sugerencia' if mode == 'sugerir' else 'entendi', accion=action),
-                                self.ia.texto('dicta' if self._lacks_message(key, value) else 'confirmar')), until)
+                                self.ia.texto('confirmar')), until)
             self.notify('. '.join(self._ia_notice[0]), toast=self.status_panel is None)
             if risky:       # las sugerencias corrientes solo se ven: salen también de conversaciones
                 self._say('ia_confirm')
         else:
             self._ia_run(key, value, decision.texto)
 
+    # --- mensajes (ver message_composer.py) ---
     @staticmethod
-    def _lacks_message(key, value):
-        return key in ('redactar_whatsapp', 'redactar_correo') and bool(value['para']) and not value['texto']
+    def _is_message(key):
+        return key in ('redactar_whatsapp', 'redactar_correo')
+
+    def _message_title(self, key, who):
+        name = ia.tareas.contacto(who, ia.tareas.leer_contactos())[0] if who else None
+        return self.ia.texto('canal_' + key, para=name or who or self.ia.texto('alguien'))
+
+    def _show_message(self, seconds, *lines):
+        """En la tarjeta, no en un aviso: hay que poder leerlo con calma, y lo que se escribe a alguien no va a la consola."""
+        self._ia_notice = (tuple(line for line in lines if line), time.time() + seconds)
+        if self.status_panel is None:
+            self.notify(lines[0])
+
+    def _write_message(self, composer, asked, change):
+        said, text = composer.said(), composer.text if change else ''
+
+        def work():
+            result = self.ia.redactar(composer.key, composer.who, said, text, change)
+            if result['error']:
+                print("IA: no pudo escribir el mensaje:", result['error'])
+            self.command_queue.put((lambda: composer.written(asked, result, change) and self._message_written(composer), time.time()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _message_written(self, composer):
+        if composer is self._compose:
+            self._show_composer()
+
+    def _offer_message(self, key, value, decision):
+        """Lo que se entendió. Con el mensaje ya dicho, la IA lo escribe antes de preguntar; si falta, se invita a contarlo."""
+        title = self._message_title(key, value['para'])
+        if not value['texto']:
+            until = time.time() + ia.ESPERA_MENSAJE
+            self._ia_confirm = (key, value, decision.ventana, until)
+            self._show_message(ia.ESPERA_MENSAJE, title, self.ia.texto('empezar'))
+            return
+        self._show_message(60, title, self.ia.texto('escribiendo'))
+        epoch = self._ia_epoch
+
+        def work():
+            result = self.ia.redactar(key, value['para'], decision.texto)
+            self.command_queue.put((lambda: offer(result), time.time()))
+
+        def offer(result):
+            if epoch != self._ia_epoch or not self.active or self._compose or self.dictation_mode:
+                self._ia_notice = None if epoch == self._ia_epoch else self._ia_notice
+                return
+            ready = {**value, 'asunto': result['asunto'], 'texto': result['texto'] or value['texto']}
+            self._ia_confirm = (key, ready, decision.ventana, time.time() + ia.ESPERA_MENSAJE)
+            # si pasa el tiempo o se pide otra cosa, sigue ahí para recuperarlo
+            self._compose_kept = message_composer.Composer(key, value['para'], self._write_message, [value['texto']], ready['texto'], ready['asunto'])
+            self._show_message(ia.ESPERA_MENSAJE, title, ready['asunto'], ready['texto'], self.ia.texto('ofrecer'))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _answer_message(self, key, value, spoken, until):
+        """True si la frase era para el mensaje que se ofrece. No se mira la ventana: se escribe en la página que se abre después."""
+        answer = ia.respuesta(spoken)
+        if time.time() > until:
+            return False
+        if answer is False:
+            self._ia_say('cancelado')
+        elif answer and ia.dijo_si(spoken):
+            if value['texto']:
+                self.ia.anotar('', mensaje='puesto', a=key)
+                self._ia_run(key, value, spoken)
+                return True
+            self._start_composing(message_composer.Composer(key, value['para'], self._write_message))
+        elif next(self._whole_commands(spoken), None) is not None:
+            return False
+        elif not value['texto']:
+            self._start_composing(message_composer.Composer(key, value['para'], self._write_message, [spoken.strip()]))
+        elif message_composer.asks_for_a_change(spoken):
+            self._compose_kept.hear(spoken)
+            self._start_composing(self._compose_kept)
+        else:       # alguien habla al lado: el mensaje sigue ofrecido
+            self._ia_confirm = (key, value, None, until)
+            self._show_message(until - time.time(), self._message_title(key, value['para']), value['asunto'], value['texto'], self.ia.texto('ofrecer'))
+        self._panel_last = (time.time(), '', 'done')
+        return True
+
+    def _start_composing(self, composer):
+        self._compose, self._compose_kept, self._compose_heard = composer, composer, time.time()
+        self.ia.anotar('', mensaje='contando', a=composer.key)
+        self._show_composer()
+        self._panel_last = (time.time(), '', 'done')
+
+    def _show_composer(self):
+        c, say = self._compose, self.ia.texto
+        title = self._message_title(c.key, c.who)
+        if c.state == message_composer.HEARING:
+            said = c.said()
+            lines = title, ("…" + said[-600:] if len(said) > 600 else said) or say('oigo'), say('oigo_como')
+        elif c.state == message_composer.WRITING:
+            lines = title, say('escribiendo')
+        else:
+            lines = title, c.subject, c.text, c.trouble and say(c.trouble), say('revisar')
+        self._show_message(message_composer.FORGET, *lines)
+
+    def _compose_hear(self, text, stripped):
+        """Contando un mensaje, todo lo que se dice es para él, menos «desactivar»: al volver a activar sigue donde estaba."""
+        if time.time() - self._compose_heard > message_composer.FORGET:
+            self._compose = self._ia_notice = None
+            return False
+        if self._get_recognized_command(text) == 'deactivate':
+            return False
+        self._punctuated.pop(text, None)
+        self._compose_heard = time.time()
+        composer = self._compose
+        end = composer.hear(stripped or text)
+        self._panel_last = (time.time(), '', 'done')
+        if end is None:
+            self._show_composer()
+            return True
+        self._compose = self._ia_notice = None
+        self.ia.anotar('', mensaje='puesto' if end == 'place' else 'guardado', a=composer.key, partes=len(composer.notes), versiones=len(composer.versions))
+        if end == 'place':
+            self._ia_run(composer.key, {'para': composer.who, 'texto': composer.text, 'asunto': composer.subject}, '')
+        else:
+            self._ia_say('guardado')
+        return True
 
     def _write_draft(self, key, value, heard):
         """Busca a la persona en la página y le deja escrito el mensaje, en otro hilo: mientras tanto se puede hablar."""
@@ -2101,14 +2236,11 @@ class VoiceControlAssistant:
         """True si la frase respondió a la pregunta de la IA."""
         key, value, window, until = self._ia_confirm
         self._ia_confirm = self._ia_notice = None
+        if self._is_message(key):
+            return self._answer_message(key, value, spoken, until)
         answer = ia.respuesta(spoken)
         if answer and self._ia_mode() != 'ejecutar' and not ia.dijo_si(spoken):
             answer = None
-        if (answer is None and self._lacks_message(key, value) and ia.respuesta(spoken) is None and time.time() <= until
-                and self._foreground_window() == window and next(self._whole_commands(spoken), None) is None):
-            # "manda mensagem para Paula dizendo..." y, tras una pausa, el mensaje
-            self._handle_ia_decision(ia.Decision(spoken, key, {**value, 'texto': spoken.strip()}, None, time.time(), self._ia_epoch, window))
-            return True
         self.ia.anotar(spoken if answer is not None else '', respuesta={True: 'si', False: 'no', None: 'otra cosa'}[answer], a=key,
                        tarde=time.time() > until, otra_ventana=self._foreground_window() != window)
         if answer is None or time.time() > until:

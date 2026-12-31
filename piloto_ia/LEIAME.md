@@ -51,6 +51,23 @@ O XULIA procura a pessoa no próprio WhatsApp Web ou no Gmail, abre a conversa, 
 
 Para ir direto, sem procurar, os contatos podem ficar em `contatos.json`, na pasta privada do piloto (`%LOCALAPPDATA%\Xulia2\piloto`), nunca no repositório: `{"Maria Silva": {"telefone": "11 98765-4321", "email": "maria@exemplo.com"}}`.
 
+### Mensagens e e-mails sem pressa
+
+Explique em poucas palavras e a IA escreve o texto completo. Ela o mostra antes, e nada é enviado. Para falar com calma, peça só «mandar mensagem para Maria» e diga «sim»: daí em diante não há limite de tempo entre as frases.
+
+| Diga | Para |
+|---|---|
+| pronto | terminar de falar; a IA escreve |
+| risca isso | tirar a última parte falada |
+| mais curta, mais carinhosa, acrescenta que... | mudar o texto |
+| quero ditar | falar mais um pouco |
+| voltar | desfazer a última mudança |
+| do jeito que eu falei | usar as suas palavras, sem a IA |
+| sim | deixar escrito no WhatsApp ou no Gmail |
+| cancelar | sair; «recuperar mensagem» traz de volta |
+
+Enquanto você conta a mensagem, os outros comandos não valem, só «desativar». Confira o texto antes do «sim»: a IA pode entender ou completar algo errado.
+
 ### Diário
 
 Com `"diario": true` em `ia.json`, na mesma pasta, o XULIA guarda por uma semana, só neste computador, a frase, a sugestão e o resultado (`diario\AAAA-MM-DD.jsonl`). Não guarda o que é ditado ou soletrado, nem o que se diz com ele desativado. Frases longas que não são pedidos ficam sem o texto. Atenção: a sugestão de mensagem ou e-mail guarda o texto dela. Para apagar, apague a pasta `diario`.

@@ -155,15 +155,6 @@ class Assistant(Base):
         self.answer(a, key, data)
         return a
 
-    def test_the_message_may_come_after_a_pause(self):
-        a = self.suggest({'para': 'Bia', 'texto': ''})
-        self.assertEqual(a._ia_notice[0][1], ia.TEXTOS['pt']['dicta'])
-        a._handle_command('Eu te amo meu amor')
-        self.assertEqual(self.drafts, [])
-        self.assertIn('Eu te amo meu amor', a._ia_notice[0][0])
-        a._handle_command('sim')
-        self.assertEqual(self.drafts, [('redactar_whatsapp', {'para': 'Bia', 'texto': 'Eu te amo meu amor'})])
-
     def test_no_and_commands_are_not_the_message(self):
         for phrase in ('não', 'abrir calculadora'):
             a = self.suggest({'para': 'Bia', 'texto': ''})

@@ -48,6 +48,7 @@ TEXTS = {
         'command': ("COMANDO", "«mostrar comandos»: todo lo que puedes decir", "«modo dictado» para escribir · «mostrar botones» o «mostrar rejilla» para hacer clic", "puedes hablar"),
         'dictation': ("DICTADO", "Lo que digas se escribe en la ventana activa",
                       "«salir del modo dictado» para volver a los comandos", "dictando…"),
+        'message': ("MENSAJE", "Lo que digas es para el mensaje", "«cancelar» para salir", "habla con calma"),
         'spell': ("DELETREAR", "Di una letra: «alicante» a, «bilbao» b, «roma» r…",
                   "«listo» para terminar · «mostrar comandos»: todas las letras", "di una letra"),
         'accent': ("ACENTO", "Di la vocal como al deletrear: «alicante» para á", "", "di la vocal"),
@@ -69,6 +70,7 @@ TEXTS = {
         'command': ("COMANDO", "«mostrar comandos»: tudo o que você pode dizer", "«modo ditado» para escrever · «mostrar botões» ou «grade» para clicar", "pode falar"),
         'dictation': ("DITADO", "O que você disser é escrito na janela ativa",
                       "«sair do ditado» para voltar aos comandos", "ditando…"),
+        'message': ("MENSAGEM", "O que você disser é para a mensagem", "«cancelar» para sair", "fale com calma"),
         'spell': ("SOLETRAR", "Diga uma letra: «alfa» a, «bravo» b, «romeu» r…",
                   "«pronto» para terminar · «mostrar comandos»: todas as letras", "diga uma letra"),
         'accent': ("ACENTO", "Diga a vogal como ao soletrar: «alfa» para á", "", "diga a vogal"),
@@ -87,7 +89,7 @@ TEXTS = {
         'inactive_state': "não obedeço", 'no_mic_state': "tentando de novo", 'paused_state': "em pausa",
     },
 }
-MODES = ('command', 'dictation', 'spell', 'accent', 'grid', 'buttons', 'scroll', 'inactive', 'paused', 'no_mic')
+MODES = ('command', 'message', 'dictation', 'spell', 'accent', 'grid', 'buttons', 'scroll', 'inactive', 'paused', 'no_mic')
 DEAF = ('inactive', 'paused', 'no_mic')      # el micrófono sale tachado
 FAILURES = ('refused', 'failed', 'not_found', 'several', 'no_buttons')
 
@@ -110,12 +112,14 @@ def panel_enabled():
         return True
 
 
-def mode_from_state(active, paused, grid, buttons, dictation, spell, accent, scroll=False, no_mic=False):
+def mode_from_state(active, paused, grid, buttons, dictation, spell, accent, scroll=False, no_mic=False, message=False):
     """Modo que debe mostrar el panel; la prioridad es de arriba abajo."""
     if no_mic:
         return 'no_mic'
     if not active:
         return 'paused' if paused else 'inactive'
+    if message:
+        return 'message'
     if grid:
         return 'grid'
     if buttons:
@@ -395,17 +399,23 @@ class StatusPanel:
     def _draw_hint(self, lines, panel_x, panel_y, screen_width):
         card = self._hint
         c = card.canvas
-        c.delete('all')
         fonts = self._font(18, True), self._font(15, False)   # 13,5 pt y 11,5 pt de la 1.5, en píxeles
         pad_x, pad_y, gap = self._px(DICA_PAD_X), self._px(DICA_PAD_Y), self._px(4)
-        # si no cabe en un tercio de la pantalla sigue en otro renglón: el final suele decir cómo salir
-        max_text = max(self._px(280), screen_width // 3 - self._px(MARGEN) - 2 * pad_x)
-        y, width = pad_y, 0
-        for i, line in enumerate(lines):
-            item = c.create_text(pad_x, y, text=line, width=max_text, fill=DICA_T1 if i == 0 else DICA_T2,
-                                 font=fonts[min(i, 1)], anchor='nw')
-            _, _, right, bottom = c.bbox(item)
-            y, width = bottom + gap, max(width, right + pad_x)
-        height = y - gap + pad_y
+        left, top, _, _ = _work_area()
+        room = panel_y - top - self._px(8)
+        # si no cabe en un tercio de la pantalla sigue en otro renglón: el final suele decir cómo salir. Un correo largo
+        # ocupa lo que haga falta: hay que poder leerlo entero antes de decir que sí
+        for part in (3, 2, 1):
+            c.delete('all')
+            max_text = max(self._px(280), screen_width // part - self._px(2 * MARGEN) - 2 * pad_x)
+            y, width = pad_y, 0
+            for i, line in enumerate(lines):
+                item = c.create_text(pad_x, y, text=line, width=max_text, fill=DICA_T1 if i == 0 or i < len(lines) - 1 else DICA_T2,
+                                     font=fonts[min(i, 1)], anchor='nw')
+                _, _, right, bottom = c.bbox(item)
+                y, width = bottom + gap, max(width, right + pad_x)
+            height = y - gap + pad_y
+            if height <= room:
+                break
         c.tag_lower(_round_rect(c, 0, 0, width - 1, height - 1, self._px(DICA_RADIO), fill=DICA_FONDO, outline=DICA_BORDE))
-        card.place(panel_x, panel_y - height - self._px(8), width, height)
+        card.place(max(left, min(panel_x, left + screen_width - width - self._px(MARGEN))), panel_y - height - self._px(8), width, height)

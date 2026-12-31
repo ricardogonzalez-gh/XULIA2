@@ -5,6 +5,7 @@ Con un modelo falso, sin teclas ni ventanas.
 """
 import contextlib
 import io
+import queue
 import os
 import sys
 import tempfile
@@ -57,7 +58,17 @@ class Base(unittest.TestCase):
         a.ia = ia.IA(lambda: a.language, a._listening_engine, lambda d: None)
         a.ia.config['modo'], a.ia.lista = mode, True
         a.ia.preguntar = lambda *question: self.asked.append(question)
+        self.wrote = []         # lo que se le pide escribir a la IA; contesta lo mismo que se dijo
+        a.ia.redactar = lambda *what: self.wrote.append(what) or self.writes(*what)
+        a.command_queue = queue.Queue()
         return a
+
+    def writes(self, key, who, said, text='', change=''):
+        return {'texto': f'{text} {change}'.strip() if change else said, 'asunto': '', 'cambia': True, 'error': None}
+
+    def written(self, a):
+        """Espera a que llegue el mensaje de la IA y lo entrega, como el hilo de comandos."""
+        a.command_queue.get(timeout=5)[0]()
 
     def answer(self, a, command, value='', error=None, age=0):
         text, epoch, window = self.asked.pop(0)
