@@ -1763,7 +1763,7 @@ class VoiceControlAssistant:
             except Exception as exc:
                 print("Puntuación por la entonación:", type(exc).__name__, exc)
             if marked is not None:
-                heard = marked.text + ("?" if marked.end == "?" else "")
+                heard = marked.text + (marked.end if marked.end in ("?", "!") else "")
         text = local_dictation.as_dictated(heard, rules, self.language, literal)
         text, unknown = spelling.corrected(text, self.language)
         if unknown:     # casi siempre un nombre extranjero: "Vinafzepp". De Google se toma solo esa palabra
@@ -2100,7 +2100,7 @@ class VoiceControlAssistant:
     # Se dicen dictando; cualquier otra cosa se escribe. Las primeras valen también si solo suenan casi igual (ver _write_down)
     _ALSO_BY_SOUND = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
                       'hide_help', 'help', 'deactivate')
-    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios')
+    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios', 'dictation_on')
     _MOVES_THE_CURSOR = ('borrarpalabra', 'borrarlinea', 'borrar_varios', 'home', 'end', 'first_page', 'last_page')
 
     def _order_while_dictating(self, text):
@@ -2108,6 +2108,8 @@ class VoiceControlAssistant:
         for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
             if key == 'deactivate' and not re.search("dorm", phrase, re.I):
                 continue    # "desactivar" a secas, dictando, es una palabra
+            if key == 'dictation_on' and not re.match(r"modo\s", phrase, re.I):
+                continue    # "ditado" a secas se escribe; "modo ditado", de quien no sabe si ya está, no
             if key in ('first_page', 'last_page') and not re.match(r"ir\s", phrase, re.I):
                 continue    # "primera página" se escribe; "ir al principio" lleva allí
             return key, match, phrase
@@ -2179,6 +2181,11 @@ class VoiceControlAssistant:
         size = min(len(text), len(before), 20)
         return size > 0 and text[-size:] == before[-size:]
 
+    def _ends_as_heard(self, before):
+        """¿Lo último que hay escrito, a la vista, es un "?" o un "!" que se puso por cómo se dijo?"""
+        end = self._last_heard().end if self._follows_the_last(before) else ""
+        return end in ("?", "!") and before.endswith(end) and (self._read_before_cursor() or "").endswith(end)
+
     def _final_stop(self, before):
         """El punto final, si toca: solo en un texto que ya tiene más de una oración. Una búsqueda o un nombre no lo llevan."""
         if not self._follows_the_last(before) or self._last_heard().end != ".":
@@ -2212,8 +2219,10 @@ class VoiceControlAssistant:
         if marked is not None and marked.joint is not None and marked.previous is self._last_heard() and self._follows_the_last(before):
             joint = marked.joint if self._NO_SIGN_YET.search(before) else ""
             # la pregunta no había terminado: "¿vienes?" (pausa) "mañana a cenar". Solo si se ve que está ahí
-            wrong = marked.joint == "" and before.endswith("?") and (self._read_before_cursor() or "").endswith("?")
+            wrong = marked.joint == "" and self._ends_as_heard(before)
             before = before[:-1] if wrong else before
+        elif marked is None and self._ends_as_heard(before) and dictation.compose(phrase, rules, before, literal)[0][0] in ".,;:?!":
+            wrong, before = True, before[:-1]       # "ponto final" tras un "?" que se puso solo: vale lo que se dice
         pieces = dictation.compose(phrase, rules, before + joint if joint else before, literal)
         if pieces[:1] == [dictation.INTRO] and not joint:
             joint = self._final_stop(before)
@@ -2234,7 +2243,7 @@ class VoiceControlAssistant:
         self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before, 'heard': marked})
         for older in self.last_phrases[-6:-3]:      # el audio, solo el de las últimas
             if isinstance(older, dict) and older.get('heard'):
-                older['heard'].tail = None
+                older['heard'].tail = older['heard'].previous = None
         self.notify("Dictado escrito", toast=False)
         if before == "" and written.strip() and place not in self._blind and self._read_before_cursor() == "":
             self._blind.add(place)   # se acaba de escribir ahí y sigue diciendo que está vacío
