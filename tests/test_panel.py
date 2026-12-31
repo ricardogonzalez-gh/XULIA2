@@ -20,6 +20,7 @@ import panel_art
 import status_panel as panel
 import taskbar
 import xulia2
+from tests.test_everyday import nothing_marked  # noqa: E402
 
 
 def make_assistant(language):
@@ -28,6 +29,7 @@ def make_assistant(language):
     with contextlib.redirect_stdout(io.StringIO()):
         assistant.commands = assistant._build_command_patterns()
         assistant._init_command_handlers()
+    assistant._words = nothing_marked(language)
     return assistant
 
 
