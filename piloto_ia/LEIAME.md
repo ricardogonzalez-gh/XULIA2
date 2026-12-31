@@ -26,11 +26,34 @@ No programa ela vem **desligada**, e assim o XULIA funciona como sempre. O `prep
 
 | Diga | O que acontece |
 |---|---|
-| ligar sugestões | quando não entende um comando, ele mostra o que a IA faria, **sem fazer** |
+| ligar sugestões | quando não entende um comando, ele mostra o que a IA faria e **só faz se você disser «sim»** |
 | ligar fala natural | a IA passa a executar; ações difíceis de desfazer pedem um "sim" |
 | desligar sugestões, ou desligar fala natural | volta ao normal |
 
 A fala natural só executa depois que a sua voz for aprovada no teste abaixo, na mesma língua e com o mesmo reconhecedor que o XULIA usa, o do Google. Antes disso, ela só sugere. Se a IA não responder em 4 segundos, o XULIA avisa e segue com os comandos de sempre.
+
+### Pedidos com palavras suas
+
+Com as sugestões ou a fala natural ligadas, dá para pedir com frases comuns. O XULIA mostra o que entendeu e só faz depois do «sim»:
+
+| Exemplo | O que faz |
+|---|---|
+| pesquisa sobre energia solar | abre a busca no Google |
+| manda uma mensagem pra Maria dizendo que vou atrasar | abre o WhatsApp Web com a mensagem escrita, **sem enviar** |
+| escreve um e-mail pra Carla pedindo o relatório | abre o Gmail com o e-mail escrito, **sem enviar** |
+| apaga a palavra casa; seleciona a palavra casa | mostra o trecho e mexe só na palavra mais perto do cursor |
+| troca casa por carro | troca essa palavra |
+| apaga as três últimas palavras; apaga duas linhas | apaga essa quantidade |
+
+Apagar, selecionar ou trocar pelo nome não funciona no Google Docs nem onde o programa não deixa ler o texto; aí ele avisa e não mexe em nada.
+
+O XULIA procura a pessoa no próprio WhatsApp Web ou no Gmail, abre a conversa, confere o nome e deixa o texto escrito. Se houver mais de uma pessoa com esse nome, ele deixa a lista aberta: diga «botões» e o número (no WhatsApp, em até um minuto). Diga «cancelar» para parar.
+
+Para ir direto, sem procurar, os contatos podem ficar em `contatos.json`, na pasta privada do piloto (`%LOCALAPPDATA%\Xulia2\piloto`), nunca no repositório: `{"Maria Silva": {"telefone": "11 98765-4321", "email": "maria@exemplo.com"}}`.
+
+### Diário
+
+Com `"diario": true` em `ia.json`, na mesma pasta, o XULIA guarda por uma semana, só neste computador, a frase, a sugestão e o resultado (`diario\AAAA-MM-DD.jsonl`). Não guarda o que é ditado ou soletrado, nem o que se diz com ele desativado. Frases longas que não são pedidos ficam sem o texto. Atenção: a sugestão de mensagem ou e-mail guarda o texto dela. Para apagar, apague a pasta `diario`.
 
 ## Gravar
 

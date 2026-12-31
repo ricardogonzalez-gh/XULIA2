@@ -2,16 +2,23 @@
 
 Tres modos (ia.json, en la carpeta privada del piloto; por defecto «no»):
   no        XULIA2 funciona exactamente igual que sin este archivo.
-  sugerir   las reglas de siempre mandan; si ninguna casa, el modelo dice en el panel qué haría. NO ejecuta nada.
+  sugerir   las reglas de siempre mandan; si ninguna casa, el modelo dice en el panel qué haría, y solo se
+            hace si la persona contesta «sí».
   ejecutar  un comando dicho entero se ejecuta al momento; el resto lo decide el modelo, y lo difícil de deshacer
             pide un «sí». Exige haber aprobado la prueba de voz del piloto (aprobado.json) en ese idioma, con ese
             modelo y con el reconocedor que usa XULIA2; si no, se queda en «sugerir».
+
+Además de los comandos hay tareas con textos libres (tareas.json y tareas.py); esas siempre piden un «sí».
+
+Con `"diario": true` en ia.json se guarda, solo en este equipo, lo que se dijo, lo que se sugirió y qué pasó (diario/AAAA-MM-DD.jsonl,
+una semana). Nunca lo dictado ni lo deletreado; apagado salvo que la persona lo pida.
 
 El modelo nunca ejecuta: devuelve una clave de comandos.json y XULIA2 la trata como si se hubiera dicho su frase.
 Mientras el modelo no responde, XULIA2 trabaja como si el modo fuera «no».
 """
 import collections
 import http.client
+import json
 import os
 import queue
 import re
@@ -24,6 +31,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'piloto
 from comun import NINGUNO, cargar_json, carpeta_privada, guardar_json, leer_json, sin_acentos  # noqa: E402
 from decidir import Decisor  # noqa: E402
 from servidor import PUERTO, Servidor  # noqa: E402
+import tareas  # noqa: E402
 
 MODOS = ('no', 'sugerir', 'ejecutar')
 DEFECTO = {'modo': 'no', 'servidor': f'http://127.0.0.1:{PUERTO}', 'llave': None, 'modelo': 'gemma-4-12b'}
@@ -31,6 +39,8 @@ ESPERA = 4            # s: después se avisa y se sigue sin el modelo
 REINTENTO = 30        # s entre intentos de volver a hablar con el modelo
 CADUCA = 6            # s: una decisión más vieja ya no corresponde a lo que la persona ve
 ESPERA_CONFIRMAR = 12
+DIAS_DIARIO = 7
+FRASE_LARGA = 10      # palabras: lo que no es una orden y pasa de aquí es conversación, y al diario va sin el texto
 
 # nombres de botón que envían, pagan, borran o cierran
 _BOTON_DE_RIESGO = re.compile(
@@ -44,20 +54,60 @@ _NO = {'nao', 'no', 'cancelar', 'cancela', 'deixa', 'dejalo', 'nunca'}
 
 TEXTOS = {
     'pt': {
-        'sugerencia': "Sugestão: {accion}", 'nada_hecho': "Nada foi feito. Para fazer, diga «{frase}»",
+        'sugerencia': "Sugestão: {accion}",
         'entendi': "Entendi: {accion}", 'confirmar': "Diga «sim» para fazer ou «não» para cancelar",
         'cancelado': "Cancelado: nada foi feito", 'cambio': "A janela mudou: nada foi feito",
         'sin_respuesta': "A IA não respondeu: sigo com os comandos de sempre", 'lista': "IA pronta",
-        'modo_no': "Fala natural desligada", 'modo_sugerir': "Sugestões ligadas: a IA mostra o que faria, sem fazer",
-        'modo_ejecutar': "Fala natural ligada", 'sin_aprobar': "Falta o teste de voz: por enquanto a IA só sugere",
+        'busqueda_abierta': "Pesquisa aberta", 'borrador_abierto': "Mensagem escrita, sem enviar: confira antes",
+        'falta_correo': "E-mail escrito, sem enviar: falta o destinatário", 'falta_contacto': "Escolha o contato: nada foi enviado",
+        'elige': "Há mais de uma pessoa com o nome {para}: abra a conversa certa (diga «botões» e o número) e eu escrevo a mensagem",
+        'no_encontrado': "Não achei {para}: abra a conversa e eu escrevo a mensagem",
+        'elige_correo': "Há mais de uma pessoa com esse nome: escolha na lista (diga «botões» e o número). O resto está escrito",
+        'no_cargo': "A página não abriu a tempo: não escrevi nada",
+        'interrumpido': "Parei: a mensagem não foi escrita",
+        'no_comprobado': "Não consegui conferir se é a conversa certa: não escrevi nada",
+        'conversacion_abierta': "Conversa aberta",
+        'ya_habia': "Já havia um texto por enviar nessa conversa: não mexi",
+        'revisa': "Confira a tela: não consegui verificar o que ficou escrito",
+        'buscando': "Procurando {para}...",
+        'dicta': "Diga a mensagem, ou «sim» para abrir sem texto",
+        'no_abrio': "Não consegui abrir o navegador",
+        'tarea_borrar_texto': "apagar «{texto}»", 'tarea_seleccionar_texto': "selecionar «{texto}»",
+        'tarea_cambiar_texto': "trocar «{texto}» por «{por}»", 'donde': "{accion} em: {trozo}",
+        'no_esta': "Não achei «{texto}» neste texto", 'no_se_lee': "Aqui não consigo ler o texto: não mudei nada",
+        'no_cambio': "Não consegui marcar a palavra: não mudei nada", 'cambiado': "Pronto. Para voltar atrás, diga «desfazer»",
+        'tarea_buscar_internet': "pesquisar na internet: {texto}", 'tarea_redactar_correo': "escrever e-mail para {para}: «{texto}»",
+        'tarea_redactar_whatsapp': "escrever no WhatsApp para {para}: «{texto}»", 'alguien': "(escolher)",
+        'modo_no': "Fala natural desligada", 'modo_sugerir': "Sugestões ligadas: a IA mostra o que faria e só faz se você disser «sim»",
+        'modo_ejecutar': "Fala natural ligada", 'sin_aprobar': "Falta o teste de voz: por enquanto a IA só faz se você disser «sim»",
     },
     'es': {
-        'sugerencia': "Sugerencia: {accion}", 'nada_hecho': "No se hizo nada. Para hacerlo, di «{frase}»",
+        'sugerencia': "Sugerencia: {accion}",
         'entendi': "Entendí: {accion}", 'confirmar': "Di «sí» para hacerlo o «no» para cancelar",
         'cancelado': "Cancelado: no se hizo nada", 'cambio': "La ventana cambió: no se hizo nada",
         'sin_respuesta': "La IA no respondió: sigo con los comandos de siempre", 'lista': "IA lista",
-        'modo_no': "Habla natural apagada", 'modo_sugerir': "Sugerencias encendidas: la IA muestra lo que haría, sin hacerlo",
-        'modo_ejecutar': "Habla natural encendida", 'sin_aprobar': "Falta la prueba de voz: por ahora la IA solo sugiere",
+        'busqueda_abierta': "Búsqueda abierta", 'borrador_abierto': "Mensaje escrito, sin enviar: revísalo antes",
+        'falta_correo': "Correo escrito, sin enviar: falta el destinatario", 'falta_contacto': "Elige el contacto: no se envió nada",
+        'elige': "Hay más de una persona con el nombre {para}: abre la conversación correcta (di «botones» y el número) y escribo el mensaje",
+        'no_encontrado': "No encontré {para}: abre la conversación y escribo el mensaje",
+        'elige_correo': "Hay más de una persona con ese nombre: elige en la lista (di «botones» y el número). El resto está escrito",
+        'no_cargo': "La página no abrió a tiempo: no escribí nada",
+        'interrumpido': "Paré: el mensaje no se escribió",
+        'no_comprobado': "No pude comprobar si es la conversación correcta: no escribí nada",
+        'conversacion_abierta': "Conversación abierta",
+        'ya_habia': "Ya había un texto sin enviar en esa conversación: no lo toqué",
+        'revisa': "Revisa la pantalla: no pude comprobar lo que quedó escrito",
+        'buscando': "Buscando a {para}...",
+        'dicta': "Di el mensaje, o «sí» para abrir sin texto",
+        'no_abrio': "No pude abrir el navegador",
+        'tarea_borrar_texto': "borrar «{texto}»", 'tarea_seleccionar_texto': "seleccionar «{texto}»",
+        'tarea_cambiar_texto': "cambiar «{texto}» por «{por}»", 'donde': "{accion} en: {trozo}",
+        'no_esta': "No encontré «{texto}» en este texto", 'no_se_lee': "Aquí no puedo leer el texto: no cambié nada",
+        'no_cambio': "No pude marcar la palabra: no cambié nada", 'cambiado': "Listo. Para volver atrás, di «deshacer»",
+        'tarea_buscar_internet': "buscar en internet: {texto}", 'tarea_redactar_correo': "escribir un correo para {para}: «{texto}»",
+        'tarea_redactar_whatsapp': "escribir en WhatsApp para {para}: «{texto}»", 'alguien': "(elegir)",
+        'modo_no': "Habla natural apagada", 'modo_sugerir': "Sugerencias encendidas: la IA muestra lo que haría y solo lo hace si dices «sí»",
+        'modo_ejecutar': "Habla natural encendida", 'sin_aprobar': "Falta la prueba de voz: por ahora la IA solo lo hace si dices «sí»",
     },
 }
 
@@ -79,6 +129,11 @@ def respuesta(texto):
     if set(palabras) <= _SI | _RELLENO and set(palabras) & _SI:
         return True
     return None
+
+
+def dijo_si(texto):
+    """¿Está la palabra «sí»? Una sugerencia puede salir de una conversación, y ahí «claro» u «ok» se dicen a otra persona."""
+    return bool({'sim', 'si'} & set(sin_acentos(texto).split()))
 
 
 def leer_config():
@@ -110,6 +165,7 @@ class IA:
         self._idioma, self._voz, self._entregar, self._avisar = idioma, voz, entregar, avisar
         self.config = leer_config()
         self.comandos = {c['clave']: c for c in leer_json('comandos.json')}
+        self.tareas = {t['clave'] for t in leer_json('tareas.json')}
         self.lista = False          # el modelo respondió y está caliente
         self._cola = queue.Queue()
         self._servidor = None
@@ -150,6 +206,11 @@ class IA:
     # --- lo que hay que saber de cada comando ---
     def accion(self, comando, valor=''):
         """«fechar a janela atual»"""
+        if comando in self.tareas:
+            # el nombre completo del contacto: antes del «sí» hay que ver a cuál de las Marías se escribe
+            nombre = tareas.contacto(valor.get('para', ''), tareas.leer_contactos())[0] if valor.get('para') else None
+            return self.texto('tarea_' + comando, para=nombre or valor.get('para') or self.texto('alguien'), texto=valor['texto'],
+                              por=valor.get('por', ''))
         texto = re.sub(r'\s*\((?:valor|valor:).*\)$', '', self.comandos[comando][codigo(self._idioma())])
         return f'{texto}: {valor}' if valor else texto
 
@@ -160,6 +221,21 @@ class IA:
     def de_riesgo(self, comando, valor=''):
         ficha = self.comandos[comando]
         return bool(ficha.get('riesgo') or (comando == 'button' and _BOTON_DE_RIESGO.search(sin_acentos(valor))))
+
+    # --- diario ---
+    def anotar(self, frase, **datos):
+        if self.config.get('diario') is not True:
+            return
+        try:
+            carpeta = carpeta_privada('diario')
+            for nombre in os.listdir(carpeta):
+                ruta = os.path.join(carpeta, nombre)
+                if nombre.endswith('.jsonl') and time.time() - os.path.getmtime(ruta) > DIAS_DIARIO * 86400:
+                    os.remove(ruta)
+            with open(os.path.join(carpeta, time.strftime('%Y-%m-%d.jsonl')), 'a', encoding='utf-8') as f:
+                f.write(json.dumps({'hora': time.strftime('%H:%M:%S'), 'frase': frase, **datos}, ensure_ascii=False) + '\n')
+        except (Exception, SystemExit) as exc:
+            print("IA: no se pudo escribir el diario:", exc)
 
     # --- hilos ---
     def arrancar(self):

@@ -1,6 +1,6 @@
 [
   {"clave": "maximizar_ventana", "pt": "deixar a janela em tela cheia", "es": "poner la ventana a pantalla completa", "decir_pt": "maximizar janela", "decir_es": "maximizar ventana"},
-  {"clave": "minimizar_ventana", "pt": "esconder a janela na barra de tarefas", "es": "esconder la ventana en la barra de tareas", "decir_pt": "minimizar janela", "decir_es": "minimizar ventana"},
+  {"clave": "minimizar_ventana", "pt": "esconder, abaixar ou guardar a janela lá embaixo, na barra de tarefas", "es": "esconder, bajar o guardar la ventana abajo, en la barra de tareas", "decir_pt": "minimizar janela", "decir_es": "minimizar ventana"},
   {"clave": "ventana_normal", "pt": "devolver a janela ao tamanho normal", "es": "devolver la ventana a su tamaño normal", "decir_pt": "restaurar janela", "decir_es": "restaurar ventana"},
   {"clave": "cerrar_ventana", "pt": "fechar a janela atual", "es": "cerrar la ventana actual", "riesgo": true, "decir_pt": "fechar janela", "decir_es": "cerrar la ventana"},
   {"clave": "cerrar_aplicacion", "pt": "fechar o programa inteiro", "es": "cerrar el programa entero", "riesgo": true, "decir_pt": "fechar aplicação", "decir_es": "cerrar aplicación"},
@@ -55,7 +55,7 @@
   {"clave": "levantar_seleccion", "pt": "terminar a seleção de texto, soltando Shift", "es": "terminar la selección de texto, soltando Shift", "decir_pt": "soltar seleção", "decir_es": "soltar selección"},
   {"clave": "copiar", "pt": "copiar o que está selecionado", "es": "copiar lo que está seleccionado", "decir_pt": "copiar", "decir_es": "copiar"},
   {"clave": "cortar", "pt": "recortar o que está selecionado", "es": "cortar lo que está seleccionado", "decir_pt": "cortar", "decir_es": "cortar"},
-  {"clave": "pegar", "pt": "colar o que foi copiado", "es": "pegar lo que se copió", "decir_pt": "colar", "decir_es": "pegar"},
+  {"clave": "pegar", "pt": "colar aqui o que foi copiado", "es": "pegar aquí lo que se copió", "decir_pt": "colar", "decir_es": "pegar"},
   {"clave": "dictation_on", "pt": "começar o ditado: o que for falado vira texto", "es": "empezar el dictado: lo que se diga se escribe", "decir_pt": "modo ditado", "decir_es": "modo dictado"},
   {"clave": "correct_last", "pt": "apagar a última frase ditada", "es": "borrar la última frase dictada", "decir_pt": "apagar última frase", "decir_es": "borrar última frase"},
   {"clave": "modo_deletrear", "pt": "começar a soletrar, letra por letra", "es": "empezar a deletrear, letra a letra", "decir_pt": "modo soletrar", "decir_es": "modo deletrear"},
@@ -82,7 +82,7 @@
   {"clave": "grid_hide", "pt": "esconder a grade numerada", "es": "esconder la rejilla numerada", "decir_pt": "ocultar grade", "decir_es": "ocultar rejilla"},
   {"clave": "buttons_show", "pt": "numerar na tela os botões e links em que dá para clicar", "es": "numerar en la pantalla los botones y enlaces en los que se puede hacer clic", "decir_pt": "mostrar botões", "decir_es": "mostrar botones"},
   {"clave": "button", "pt": "clicar num botão, link ou item pelo nome escrito nele (valor: o nome)", "es": "hacer clic en un botón, enlace o elemento por el nombre que tiene escrito (valor: el nombre)", "valor": true, "decir_pt": "botão {valor}", "decir_es": "botón {valor}"},
-  {"clave": "help", "pt": "mostrar a ajuda com os comandos do XULIA", "es": "mostrar la ayuda con los comandos de XULIA", "decir_pt": "mostrar ajuda", "decir_es": "mostrar ayuda"},
+  {"clave": "help", "pt": "mostrar a ajuda: o que se pode pedir ao XULIA", "es": "mostrar la ayuda: qué se le puede pedir a XULIA", "decir_pt": "mostrar ajuda", "decir_es": "mostrar ayuda"},
   {"clave": "hide_help", "pt": "esconder a ajuda", "es": "esconder la ayuda", "decir_pt": "ocultar ajuda", "decir_es": "ocultar ayuda"},
   {"clave": "pause", "pt": "o XULIA parar de ouvir por meio minuto", "es": "que XULIA deje de escuchar medio minuto", "decir_pt": "pausar", "decir_es": "pausar"},
   {"clave": "deactivate", "pt": "desligar a escuta do XULIA até ser ativado de novo", "es": "apagar la escucha de XULIA hasta activarlo de nuevo", "decir_pt": "desativar", "decir_es": "desactivar"},
@@ -110,5 +110,12 @@
   {"clave": "desplazar_arriba", "pt": "rolar a tela para cima devagar, sem parar", "es": "desplazar la pantalla hacia arriba despacio, sin parar", "decir_pt": "rolar para cima", "decir_es": "desplazar arriba"},
   {"clave": "desplazar_parar", "pt": "parar de rolar a tela", "es": "parar de desplazar la pantalla", "decir_pt": "parar rolagem", "decir_es": "parar desplazamiento"},
   {"clave": "borrar_parrafo", "pt": "apagar o parágrafo inteiro", "es": "borrar el párrafo entero", "riesgo": true, "decir_pt": "apagar parágrafo", "decir_es": "borrar párrafo"},
-  {"clave": "salir_xulia", "pt": "fechar o próprio XULIA", "es": "cerrar el propio XULIA", "riesgo": true, "decir_pt": "sair de xulia", "decir_es": "salir de xulia"}
+  {"clave": "salir_xulia", "pt": "fechar o próprio XULIA", "es": "cerrar el propio XULIA", "riesgo": true, "decir_pt": "sair de xulia", "decir_es": "salir de xulia"},
+  {"clave": "borrar_varios", "pt": "apagar várias palavras, linhas ou parágrafos antes do cursor (valor: quantos e o quê, como 3 palavras ou 2 linhas)", "es": "borrar varias palabras, líneas o párrafos antes del cursor (valor: cuántos y qué, como 3 palabras o 2 líneas)", "riesgo": true, "valor": true, "decir_pt": "apagar {valor}", "decir_es": "borrar {valor}"},
+  {"clave": "suprimir_varios", "pt": "apagar várias palavras, linhas ou parágrafos depois do cursor (valor: quantos e o quê, como 3 palavras)", "es": "borrar varias palabras, líneas o párrafos después del cursor (valor: cuántos y qué, como 3 palabras)", "riesgo": true, "valor": true, "decir_pt": "suprimir {valor}", "decir_es": "suprimir {valor}"},
+  {"clave": "suprimir_linea", "pt": "apagar a linha de baixo, a que vem depois do cursor", "es": "borrar la línea de abajo, la que sigue al cursor", "riesgo": true, "decir_pt": "suprimir linha", "decir_es": "suprimir línea"},
+  {"clave": "suprimir_parrafo", "pt": "apagar o parágrafo seguinte", "es": "borrar el párrafo siguiente", "riesgo": true, "decir_pt": "suprimir parágrafo", "decir_es": "suprimir párrafo"},
+  {"clave": "aplicar_formato", "pt": "pôr negrito, itálico ou sublinhado no texto (valor: negrito, itálico ou sublinhado)", "es": "poner negrita, cursiva o subrayado en el texto (valor: negrita, cursiva o subrayado)", "valor": true, "decir_pt": "aplicar {valor}", "decir_es": "aplicar {valor}"},
+  {"clave": "ventana_arriba", "pt": "dividir a tela, com a janela na metade de cima", "es": "dividir la pantalla, con la ventana en la mitad de arriba", "decir_pt": "janela acima", "decir_es": "ventana arriba"},
+  {"clave": "ventana_abajo", "pt": "dividir a tela, com a janela na metade de baixo", "es": "dividir la pantalla, con la ventana en la mitad de abajo", "decir_pt": "janela abaixo", "decir_es": "ventana abajo"}
 ]

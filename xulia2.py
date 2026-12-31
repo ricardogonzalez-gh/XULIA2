@@ -55,6 +55,7 @@ import dictation
 import everyday
 from help_sheet import HelpSheet
 import ia
+import web_drafts
 import app_switch
 import open_menu
 
@@ -1521,7 +1522,11 @@ class VoiceControlAssistant:
                 if isinstance(text, ia.Decision):
                     self._handle_ia_decision(text)
                 else:
+                    started, private = time.time(), self._is_private()
                     self._handle_command(text)
+                    last = getattr(self, '_panel_last', None)
+                    if not (private or self._is_private()) and last and last[0] >= started and last[2]:
+                        self.ia.anotar(text, resultado=last[2])
             except Exception as exc:
                 # si este hilo muere, el programa sigue oyendo pero no vuelve a obedecer
                 print(f"Error al ejecutar el comando: {exc}")
@@ -1969,6 +1974,11 @@ class VoiceControlAssistant:
         assistant = getattr(self, 'ia', None)
         return assistant.modo if assistant else 'no'
 
+    def _is_private(self):
+        """Lo que no va nunca al diario: dictar, deletrear, corregir y lo que se dice con el asistente desactivado."""
+        return bool(not getattr(self, 'active', False) or getattr(self, 'dictation_mode', False) or getattr(self, 'spell_mode', False)
+                    or getattr(self, '_correction_window', None))
+
     def _ia_say(self, key):
         self.notify(self.ia.texto(key))
 
@@ -1992,28 +2002,81 @@ class VoiceControlAssistant:
         if stale:
             print("IA: decisión descartada")
             return
-        key, value = decision.comando, decision.valor if self.ia.comandos.get(decision.comando, {}).get('valor') else ''
-        if key == ia.NINGUNO or not self._ia_match(key, value):
+        key, task = decision.comando, decision.comando in self.ia.tareas
+        value = decision.valor if task or self.ia.comandos.get(key, {}).get('valor') else ''
+        if key == ia.NINGUNO or not (ia.tareas.completa(key, value, decision.texto) if task else self._ia_match(key, value)):
+            self.ia.anotar(decision.texto if len(decision.texto.split()) <= ia.FRASE_LARGA else '(frase larga)', sugerencia=None)
             self._command_not_recognized(decision.texto)
             return
-        if mode == 'sugerir':
-            self._ia_notice = ((self.ia.texto('sugerencia', accion=self.ia.accion(key, value)),
-                                self.ia.texto('nada_hecho', frase=self.ia.frase(key, value))), time.time() + 8)
-            self.notify(self._ia_notice[0][0], toast=self.status_panel is None)
-        elif self.ia.de_riesgo(key, value):
+        self.ia.anotar(decision.texto, sugerencia=key, valor=value)
+        action = self.ia.accion(key, value)
+        if key in ia.tareas.EDICION:
+            where = self._editor.find(value['texto'])
+            if not where:
+                self._panel_last = (time.time(), decision.texto, 'failed')
+                self.notify(self.ia.texto('no_se_lee' if where is None else 'no_esta', texto=value['texto']))
+                return
+            action, value = self.ia.texto('donde', accion=action, trozo=where), {**value, 'trozo': where}
+        risky = not task and self.ia.de_riesgo(key, value)
+        if mode == 'sugerir' or risky or task:
             until = time.time() + ia.ESPERA_CONFIRMAR
             self._ia_confirm = (key, value, decision.ventana, until)
-            self._ia_notice = ((self.ia.texto('entendi', accion=self.ia.accion(key, value)), self.ia.texto('confirmar')), until)
+            self._ia_notice = ((self.ia.texto('sugerencia' if mode == 'sugerir' else 'entendi', accion=action),
+                                self.ia.texto('dicta' if self._lacks_message(key, value) else 'confirmar')), until)
             self.notify('. '.join(self._ia_notice[0]), toast=self.status_panel is None)
-            self._say('ia_confirm')
+            if risky:       # las sugerencias corrientes solo se ven: salen también de conversaciones
+                self._say('ia_confirm')
         else:
             self._ia_run(key, value, decision.texto)
+
+    @staticmethod
+    def _lacks_message(key, value):
+        return key in ('redactar_whatsapp', 'redactar_correo') and bool(value['para']) and not value['texto']
+
+    def _write_draft(self, key, value, heard):
+        """Busca a la persona en la página y le deja escrito el mensaje, en otro hilo: mientras tanto se puede hablar."""
+        self._stop_draft()
+        stop = self._draft_stop = threading.Event()
+        who, text = value['para'], ia.tareas._frase(value['texto'])
+
+        def say(notice, **data):
+            message = self.ia.texto(notice, **data)
+            self._ia_notice = ((message,), time.time() + 10)
+            self.notify(message, toast=self.status_panel is None)
+
+        def work():
+            page = web_drafts.Page(pyautogui, self._paste_text, lambda: stop.is_set() or not self.active or self.dictation_mode)
+            try:
+                notice = (web_drafts.whatsapp(page, who, text, say) if key == 'redactar_whatsapp' else
+                          web_drafts.gmail(page, who, ia.tareas.asunto(value), text, say))
+            except Exception as exc:
+                print(f"Borrador: {type(exc).__name__}: {exc}")
+                notice = 'interrumpido'
+            if self._draft_stop is stop:       # si no, ya se pidió otro
+                say(notice)
+                self.ia.anotar('', borrador=notice, a=key)
+                self._panel_last = (time.time(), heard, 'done' if notice in ('borrador_abierto', 'conversacion_abierta', 'elige_correo') else 'failed')
+        say('buscando', para=who)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _stop_draft(self):
+        if getattr(self, '_draft_stop', None):
+            self._draft_stop.set()
 
     def _handle_ia_answer(self, spoken):
         """True si la frase respondió a la pregunta de la IA."""
         key, value, window, until = self._ia_confirm
         self._ia_confirm = self._ia_notice = None
         answer = ia.respuesta(spoken)
+        if answer and self._ia_mode() != 'ejecutar' and not ia.dijo_si(spoken):
+            answer = None
+        if (answer is None and self._lacks_message(key, value) and ia.respuesta(spoken) is None and time.time() <= until
+                and self._foreground_window() == window and next(self._whole_commands(spoken), None) is None):
+            # "manda mensagem para Paula dizendo..." y, tras una pausa, el mensaje
+            self._handle_ia_decision(ia.Decision(spoken, key, {**value, 'texto': spoken.strip()}, None, time.time(), self._ia_epoch, window))
+            return True
+        self.ia.anotar(spoken if answer is not None else '', respuesta={True: 'si', False: 'no', None: 'otra cosa'}[answer], a=key,
+                       tarde=time.time() > until, otra_ventana=self._foreground_window() != window)
         if answer is None or time.time() > until:
             return False
         if not answer:
@@ -2033,6 +2096,22 @@ class VoiceControlAssistant:
     def _ia_run(self, key, value, heard):
         """Ejecuta el comando elegido por el modelo igual que si se hubiera dicho su frase."""
         print(f"IA: -> {key}")
+        if key in ia.tareas.EDICION:
+            self._end_selection()
+            done = self._editor.phrase(ia.tareas.EDICION[key], value['texto'], value.get('por', ''), self._paste_text, value['trozo'])
+            self.last_phrases, self._dictated = [], None   # lo que se recordaba haber dictado ya no es lo que hay
+            self.notify(self.ia.texto('cambiado' if done else 'no_se_lee' if done is None else 'no_cambio'))
+            self._panel_last = (time.time(), heard, 'done' if done else 'failed')
+            return
+        if key in self.ia.tareas and ia.tareas.hay_que_buscar(key, value):
+            self._panel_last = (time.time(), heard, 'done')
+            self._write_draft(key, value, heard)
+            return
+        if key in self.ia.tareas:
+            notice = ia.tareas.abrir(key, value)
+            self._ia_say(notice or 'no_abrio')
+            self._panel_last = (time.time(), heard, 'done' if notice else 'failed')
+            return
         epoch = self._ia_epoch
         match, phrase = self._ia_match(key, value)
         if self._run_command(key, match, phrase, heard) is False:
@@ -3540,6 +3619,7 @@ class VoiceControlAssistant:
     def _cancel(self):
         """"cancelar" fuera de los modos que ya lo atienden: para y suelta todo lo que siga en marcha.
         Escape (eso se pide con "escape") solo lo pulsa con un menú abierto o con algo a medio arrastrar: soltarlo lo dejaría caer."""
+        self._stop_draft()
         dragging = getattr(self, '_mouse_held', False)
         if dragging:
             pyautogui.press('esc')

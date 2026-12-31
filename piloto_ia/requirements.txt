@@ -3,6 +3,8 @@
 #   piloto_ia\.venv\Scripts\python.exe -m pip install -r piloto_ia\requirements.txt
 SpeechRecognition==3.17.0
 PyAudio==0.2.14
+# el detector de voz de XULIA2, para que el grabador no tome el ruido por una respuesta
+pysilero-vad==3.4.1
 vosk==0.3.45
 faster-whisper==1.2.1
 onnx-asr[cpu,hub]==0.13.0

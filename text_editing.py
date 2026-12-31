@@ -6,11 +6,14 @@ cursor (UI Automation) y se pulsa el número exacto de teclas:
   - el salto de una línea solo se quita si la línea quedó vacía de verdad. En un párrafo que la pantalla partió en
     varias líneas no hay salto que quitar, y otra tecla más se comería una letra de la línea de arriba;
   - "borrar" va hacia atrás y "suprimir" hacia delante.
+"apaga a palavra casa": la palabra se busca en el texto leído (la más cercana al cursor), se selecciona y solo se toca si lo
+que quedó seleccionado es justo eso.
 Donde no se puede leer se usan las teclas de palabra y línea del propio programa; los párrafos no se tocan.
 """
 import ctypes
 import re
 import time
+import unicodedata
 from ctypes import wintypes
 
 import numbered_buttons as nb
@@ -54,6 +57,28 @@ def current_line(before, after):
     start = before.rfind("\n") + 1
     end = after.find("\n") if "\n" in after else len(after)
     return before[:start], before[start:] + after[:end], after[end:]
+
+
+def _fold(text):
+    """Sin mayúsculas ni acentos, letra por letra: las posiciones son las mismas."""
+    return "".join((unicodedata.normalize("NFD", c)[0].lower() or c)[0] for c in text)
+
+
+def nearest(text, cursor, phrase):
+    """(principio, fin) de la palabra o frase dicha, entera, más cercana al cursor; None si no está."""
+    words = [re.escape(word) for word in re.findall(r"\w+(?:[-'’.]\w+)*", _fold(phrase))]
+    if not words:
+        return None
+    found = [match.span() for match in re.finditer(r"(?<!\w)" + r"[^\w\n]+".join(words) + r"(?!\w)", _fold(text))]
+    # a la misma distancia, la de antes: suele ser lo que se acaba de dictar
+    return min(found, key=lambda span: (max(cursor - span[1], span[0] - cursor, 0), span[0] >= cursor), default=None)
+
+
+def snippet(text, start, end, around=25):
+    """«…na minha [casa] tem…»: lo que hay a los lados, para ver cuál es."""
+    left, right = text[:start].rpartition("\n")[2], text[end:].partition("\n")[0]
+    return (("…" + left[-around:] if len(left) > around else left) + "[" + text[start:end] + "]" +
+            (right[:around] + "…" if len(right) > around else right))
 
 
 # --- lo que hay alrededor del cursor ------------------------------------------------------------
@@ -119,6 +144,42 @@ class Document:
                 text += "\n"
         return text
 
+    def select(self, text, start, end):
+        """Pide seleccionar text[start:end]; `text` es todo el campo. False si no lo encuentra."""
+        try:
+            wanted, rest = text[start:end], self._pattern().DocumentRange.Clone()
+            position = -1
+            while position < start:      # la misma palabra puede salir antes: se llega a ella contando
+                position = text.find(wanted, 0 if position < 0 else position + len(wanted))
+                found = rest.FindText(wanted, False, False)
+                if position < 0 or not found:
+                    return False
+                rest.MoveEndpointByRange(_START, found, _END)
+            if position != start:
+                return False
+            found.Select()
+            return True
+        except Exception as exc:
+            print(f"Texto: no pude seleccionar ({type(exc).__name__})")
+            return False
+
+    def put_cursor(self, before=None, after=None):
+        """El cursor justo detrás de `before` o justo delante de `after`; si no cuadra, se queda donde está."""
+        try:
+            place = self._pattern().DocumentRange.Clone()
+            edge, other, text = (_END, _START, before) if after is None else (_START, _END, after)
+            place.MoveEndpointByRange(edge, place, other)
+            if text:
+                place.MoveEndpointByUnit(edge, _CHARACTER, len(text) if after is None else -len(text))
+            if self._text(place) != text:
+                return False
+            place.MoveEndpointByRange(other, place, edge)
+            place.Select()
+            return True
+        except Exception as exc:
+            print(f"Texto: no pude devolver el cursor ({type(exc).__name__})")
+            return False
+
     def select_paragraph(self, next_one=False):
         """Pide seleccionar el párrafo del cursor (o el siguiente). Su texto; "" si no hay; None si no se puede."""
         try:
@@ -183,6 +244,56 @@ class TextEditor:
         """La línea quedó vacía: quita su salto, el de arriba o, en la primera línea, el de abajo."""
         if above or below:
             self._keys.press("backspace" if above else "delete")
+
+    def find(self, phrase):
+        """El trozo donde está, sin tocar nada; "" si no está; None si aquí no se puede leer."""
+        document = self._open()
+        sides = document.sides() if document else None
+        if not sides or not any(sides):
+            return None
+        text = "".join(sides)
+        span = nearest(text, len(sides[0] + sides[1]), phrase)
+        return snippet(text, *span) if span else ""
+
+    def phrase(self, action, phrase, new="", paste=None, seen=None):
+        """'delete', 'select' o 'replace' la palabra o frase dicha. `seen` es el trozo que vio la persona: si ya no es ese,
+        no se toca. True; False si no se pudo; "" si no está; None si aquí no se puede leer."""
+        document = self._open()
+        sides = document.sides() if document else None
+        if not sides or not any(sides):
+            return None
+        text, cursor = "".join(sides), len(sides[0] + sides[1])
+        span = nearest(text, cursor, phrase)
+        if not span:
+            return ""
+        start, end = span
+        if seen is not None and snippet(text, start, end) != seen:
+            return False
+        target = (text[:start], text[start:end], text[end:])
+        if not document.select(text, start, end) or not self._wait(document, lambda now: now == target):
+            return False
+        if action == "select":
+            return True
+        if action == "replace":
+            if text[start].isupper():
+                new = new[:1].upper() + new[1:]
+            paste(new)
+        else:
+            self._keys.press("backspace")
+        now = self._settled(document, target)
+        if now and action == "delete":       # el espacio que sobra; Word a veces ya lo quitó
+            before, _, after = now
+            extra = ("backspace" if before.endswith(" ") and re.match(r"[\s.,;:!?)]|\Z", after) else
+                     "delete" if after.startswith(" ") and before[-1:] in ("", "\n") else None)
+            if extra:
+                self._keys.press(extra)
+                now = self._settled(document, now)
+        if now:                              # quien dicta sigue escribiendo donde estaba
+            if end <= cursor:
+                document.put_cursor(after=text[cursor:])
+            elif start >= cursor:
+                document.put_cursor(before=text[:cursor])
+        return bool(now)
 
     def words(self, count, ahead=False):
         count = min(count, MAX_WORDS)
