@@ -255,7 +255,7 @@ class MicrophoneFailures(unittest.TestCase):
 
     def test_it_is_watched_from_the_start(self):
         assistant = make_assistant()
-        assistant.running = False
+        assistant.running, assistant.ia = False, mock.Mock()
         for name in ("_start_listening", "_watch_microphone", "_recognize_loop", "_process_commands", "_mouse_move_loop"):
             setattr(assistant, name, mock.Mock())
         silent(assistant.start)
