@@ -60,6 +60,28 @@ class Source(sr.AudioSource):
         self.stream = Stream(data)
 
 
+class WhatArrives(unittest.TestCase):
+    """Lo que se le cuenta a MicrophoneWatch."""
+
+    def test_zeros_and_sound(self):
+        chunk = Source.CHUNK * 2
+        quiet = b"\x02\x00\xfd\xff" * (chunk // 4)
+        for data, heard, mute in ((bytes(chunk * 100), 0, 3.2), (quiet * 100, 100, 0.0), (bytes(chunk * 50) + quiet + bytes(chunk * 25), 1, 0.8)):
+            listener = listening.PhraseListener(lambda audio, end: None, lambda result: False, lambda: False, detector=listening.PhraseDetector)
+            list(listener.phrases(Source(data), lambda: True))
+            self.assertEqual((listener.heard, round(listener.mute, 3)), (heard, mute))
+            self.assertEqual(listener.beats, len(data) // chunk + 1)
+            list(listener.phrases(Source(b""), lambda: True))
+            self.assertEqual(listener.mute, 0.0, "recién abierto, se empieza a contar")
+
+    def test_in_pause_it_goes_on_and_nothing_is_missing(self):
+        listener = listening.PhraseListener(lambda audio, end: None, lambda result: False, lambda: False, detector=listening.PhraseDetector)
+        turns = iter([True] * 60 + [False])
+        with unittest.mock.patch.object(listening.time, "sleep"):
+            list(listener.phrases(Source(bytes(Source.CHUNK * 2 * 100)), lambda: next(turns), lambda: listener.beats > 50))
+        self.assertEqual((listener.beats, listener.mute), (60, 0.0))
+
+
 class Later:
     """Una respuesta que llega `delay` segundos (de audio) después de preguntar."""
 
