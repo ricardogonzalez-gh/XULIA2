@@ -340,6 +340,31 @@ class Transcribir(Privada):
         hechas = comun.cargar_json(os.path.join(self.tmp.name, 'transcripciones.json'), {})['vosk']
         self.assertEqual({i: h['texto'] for i, h in hechas.items()}, {'P01': 'nova', 'P02': 'olá'})
 
+    def test_un_candidato_que_no_carga_no_detiene_a_los_demas(self):
+        crear = lambda motor, idioma, leer: (lambda ruta: 'oi') if motor == 'gigaam' else 1 / 0
+        sesion = ({'persona': 'p01', 'idioma': 'pt', 'frases': {'P01': {'archivo': 'P01.wav', 'fecha': '1'}}}, self.tmp.name)
+        salida = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['transcribir.py', '--motores', 'tinyasr', 'gigaam']), \
+                mock.patch.object(transcribir, 'sesiones', return_value=[sesion]), \
+                mock.patch.object(transcribir.candidatos, 'crear', crear), contextlib.redirect_stdout(salida):
+            transcribir.main()
+        hechas = comun.cargar_json(os.path.join(self.tmp.name, 'transcripciones.json'), {})
+        self.assertEqual(hechas['gigaam']['P01']['texto'], 'oi')
+        self.assertNotIn('tinyasr', hechas)
+        self.assertIn('sin medir: tinyasr (pt)', salida.getvalue())
+
+    def test_candidatos_en_las_dos_lenguas_y_con_version_fija(self):
+        for nombre in transcribir.candidatos.CANDIDATOS:
+            for idioma in comun.IDIOMAS:
+                self.assertRegex(transcribir.candidatos.ficha(nombre, idioma)['version'], '^[0-9a-f]{40}$')
+
+    def test_lista_de_comandos_sin_huecos(self):
+        for idioma, orden in (('pt', 'fechar janela'), ('es', 'cerrar la ventana')):
+            with open(transcribir.candidatos.lista_de_comandos(idioma), encoding='utf-8') as f:
+                lineas = f.read().splitlines()
+            self.assertIn(orden, lineas)
+            self.assertFalse([linea for linea in lineas if '{' in linea or not linea.strip()])
+
     def test_google_exige_permiso(self):
         with mock.patch.object(sys, 'argv', ['transcribir.py', '--motores', 'google']), self.assertRaises(SystemExit) as e:
             transcribir.main()

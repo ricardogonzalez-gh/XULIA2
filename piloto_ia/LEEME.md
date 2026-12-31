@@ -61,6 +61,7 @@ piloto_ia\.venv\Scripts\python.exe piloto_ia\grabar.py --persona p02 --idioma es
 
 - `avaliar_voz.bat` usa solo reconocedores de la propia estación. Nada sale de ella.
 - `avaliar_voz_com_google.bat` **envía las grabaciones a Google**, que es el reconocedor de XULIA hoy. Es el que puede liberar el habla natural. Abrir el archivo es autorizar el envío, así que úsalo solo con el acuerdo de quien grabó.
+- `avaliar_candidatos.bat` compara el reconocedor local de hoy con los candidatos a sustituirlo: Cohere 2 Nano, Parakeet Ultra (con y sin la lista de órdenes), GigaAM, TinyASR y Cohere 2 completo. La primera vez descarga unos 4,5 GB. Nada sale de la estación, y XULIA sigue con el reconocedor de siempre.
 
 El informe dice si cada combinación cumple las marcas del plan: 54 de 60 pedidos bien, como mucho 1 acción equivocada, ningún disparo con la conversación y la mitad de las respuestas en 1,5 s o menos. También lista cada frase que falló.
 

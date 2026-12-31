@@ -1,0 +1,4 @@
+# Reconocedores candidatos (candidatos.py). Aparte, para no cambiar el entorno del piloto a quien no los pruebe.
+sherpa-onnx==2.0.4
+huggingface_hub
+numpy

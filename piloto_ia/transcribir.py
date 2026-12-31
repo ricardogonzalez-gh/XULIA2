@@ -1,6 +1,7 @@
 """Pasa las grabaciones a texto con varios reconocedores, para compararlos con la misma voz.
 
     python piloto_ia/transcribir.py --motores whisper parakeet
+    python piloto_ia/transcribir.py --motores cohere-nano gigaam       (los de candidatos.py)
     python piloto_ia/transcribir.py --motores google --permito-google
 
 Google recibe el audio: solo se usa con --permito-google y si la persona lo autorizó. Los demás son locales.
@@ -13,9 +14,10 @@ import sys
 import time
 import wave
 
+import candidatos
 from comun import IDIOMAS, RAIZ, cargar_json, carpeta_privada, guardar_json, utf8_en_consola
 
-MOTORES = ('google', 'local', 'whisper', 'parakeet', 'vosk')     # google y local: los que usa XULIA2
+MOTORES = ('google', 'local', 'whisper', 'parakeet', 'vosk', *candidatos.CANDIDATOS)     # google y local: los que usa XULIA2
 
 
 def leer_wav(ruta):
@@ -150,15 +152,23 @@ def main():
     if not lista:
         raise SystemExit("No hay grabaciones. Empieza por grabar.py.")
     fabricas = {'google': motor_google, 'local': motor_local, 'whisper': motor_whisper, 'parakeet': motor_parakeet, 'vosk': motor_vosk}
+    sin_cargar = []
     for motor in a.motores:
         for idioma in IDIOMAS:
             del_idioma = [s for s in lista if s[0]['idioma'] == idioma]
             if not del_idioma:
                 continue
-            funcion = fabricas[motor](idioma)
+            try:
+                funcion = fabricas[motor](idioma) if motor in fabricas else candidatos.crear(motor, idioma, leer_wav)
+            except Exception as exc:    # uno que falte o no se pueda bajar no deja sin medir a los demás
+                sin_cargar.append(f"{motor} ({idioma})")
+                print(f"{motor} ({idioma}): no se pudo cargar: {type(exc).__name__}: {exc}")
+                continue
             for indice, carpeta in del_idioma:
                 hechas, fallos = transcribir_sesion(indice, carpeta, motor, funcion)
                 print(f"{motor} {indice['persona']}-{idioma}: {hechas} nuevas, {fallos} fallos")
+    if sin_cargar:
+        print("AVISO, sin medir:", ', '.join(sin_cargar))
 
 
 if __name__ == '__main__':
