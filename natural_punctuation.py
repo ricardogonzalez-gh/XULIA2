@@ -27,8 +27,8 @@ LONG_PAUSE = 0.45           # s: de aquí en adelante, una coma del modelo suele
 TAIL, HEAD = 5.0, 3.0       # s de la frase anterior y de la nueva que se oyen juntas
 SHORTEST_SENTENCE = 3       # palabras
 VOICE = 0.3
-LONG_SILENCE = 4.0          # s callado entre dos frases: ya no es buscar una palabra
-LONG_SENTENCE = 8           # palabras
+LONG_SILENCE = 3.0          # s callado entre dos frases, además de lo que se espera siempre: ya no es buscar una palabra
+LONG_SENTENCE = 5           # palabras: con menos, la oración puede no haber hecho más que empezar
 WAIT = 1.2                  # s que se espera por la puntuación desde que se saben las palabras; en un equipo lento, sin ella
 
 # lo que sigue a una coma, no a un punto; y lo que no puede ser la última palabra de una oración
@@ -43,15 +43,19 @@ _OPENS = {"pt": "a o as os um uma eu ele ela você vocês nós eles elas isso is
           "es": "el la los las un una yo él ella tú usted ustedes nosotros ellos ellas eso esto ese esa este esta ya no si quién quien cuando "
                 "cuándo como cómo donde dónde pero después ahora ayer hoy mañana vamos voy creo puede podemos necesito también entonces por para en"}
 # empieza así y es pregunta, aunque se diga sin entonación
-_ASKS = {"pt": r"(qual|quais|cadê|por que|será que|quanto custa|quantos|quantas)\b", "es": r"(cuál|cuáles|por qué|cuánto cuesta|cuántos|cuántas)\b"}
+_ASKS = {"pt": r"(qual|quais|cadê|por que|será que|quanto custa|quantos|quantas|e (você|vocês) o que)\b", "es": r"(cuál|cuáles|por qué|cuánto cuesta|cuántos|cuántas)\b"}
 # una exclamación por lo que dice, y solo si no dice nada más
-_EXCLAIMS = {"pt": r"parabéns( \S+){0,4}|feliz (natal|aniversário|páscoa|ano novo)( \S+){0,4}|boas festas( \S+){0,3}|nossa|uau|oba|eba|viva|socorro|"
+_EXCLAIMS = {"pt": r"parabéns( \S+){0,4}|feliz (natal|aniversário|páscoa|ano novo)( \S+){0,4}|boas festas( \S+){0,3}|(muitas )?felicidades?( (também|para|pra|pelo|pela|ao)( \S+){1,5})?|nossa|uau|oba|eba|viva|socorro|"
                    r"que (bom|ótimo|ótima|legal|lindo|linda|maravilha|delícia|alegria|pena|absurdo|vergonha|horror|susto|incrível|boa notícia)( que( \S+){1,5})?",
              "es": r"felicidades( \S+){0,4}|feliz (navidad|cumpleaños|año nuevo)( \S+){0,4}|socorro|qué (bien|bueno|bonito|bonita|maravilla|alegría|pena|"
                    r"vergüenza|horror|susto)( que( \S+){1,5})?"}
-# tras un silencio largo, quien empieza así ha empezado otra oración
-_STARTS = {"pt": "eu ele ela eles elas você vocês nós isso isto esse essa este esta agora já vou vamos acho preciso precisamos falta",
-           "es": "yo él ella ellos ellas usted ustedes nosotros eso esto ese esa este esta ahora ya voy vamos creo necesito necesitamos falta"}
+# quien empieza así suele empezar otra oración; seguido de un verbo, casi siempre
+_STARTS = {"pt": "eu ele ela eles elas você vocês nós isso isto esse essa este esta", "es": "yo él ella ellos ellas usted ustedes nosotros eso esto ese esa este esta"}
+_VERBS = {"pt": "é são está estão foi foram era vai vou vamos tem temos acho quero queria gostaria preciso precisamos pode podemos fica ficou",
+          "es": "es son está están fue fueron era va voy vamos tiene tenemos creo quiero quería necesito necesitamos puede podemos queda quedó"}
+# y tras un silencio largo, cualquiera, salvo lo que solo puede seguir a algo
+_GOES_ON = {"pt": "que se como quando onde quem", "es": "que si como cuando donde quien"}
+_OPENS_ANOTHER = {"pt": r"na minha opinião|na verdade|por outro lado|em resumo|por fim|de qualquer forma", "es": r"en mi opinión|en realidad|por otro lado|en resumen|por último"}
 _ALWAYS_STARTS = {"pt": r"será que|cadê", "es": r"será que"}
 _UNFINISHED = {"pt": "se quando embora como enquanto caso", "es": "si cuando aunque como mientras"}      # "quando cheguei" pide algo más
 
@@ -151,11 +155,12 @@ class NaturalPunctuation:
         self._joins = set(_JOINS.get(language[:2], "").split())
         self._not_last = set(_NOT_LAST.get(language[:2], "").split())
         self._opens = set(_OPENS.get(language[:2], "").split())
-        self._starts = set(_STARTS.get(language[:2], "").split())
-        self._unfinished = set(_UNFINISHED.get(language[:2], "").split())
-        self._language = language
-        self._asks, self._exclaims, self._after_a_pause, self._aside, self._always_starts = (
-            re.compile(rf"(?:{table.get(language[:2], '(?!)')})", re.I) for table in (_ASKS, _EXCLAIMS, _AFTER_A_PAUSE, _ASIDE, _ALWAYS_STARTS))
+        self._starts, self._verbs, self._goes_on, self._unfinished = (
+            set(table.get(language[:2], "").split()) for table in (_STARTS, _VERBS, _GOES_ON, _UNFINISHED))
+        self._language, self._or = language, {"pt": "ou", "es": "o"}.get(language[:2])
+        self._asks, self._exclaims, self._after_a_pause, self._aside, self._always_starts, self._opens_another = (
+            re.compile(rf"(?:{table.get(language[:2], '(?!)')})", re.I)
+            for table in (_ASKS, _EXCLAIMS, _AFTER_A_PAUSE, _ASIDE, _ALWAYS_STARTS, _OPENS_ANOTHER))
 
     def pauses(self, samples):
         """[(inicio, fin)] en muestras de los silencios que quedan entre dos palabras."""
@@ -221,10 +226,11 @@ class NaturalPunctuation:
     def _joint_by_words(self, previous, text, silence, heard=""):
         """Tras una pausa en la que solo se oyó `heard` (nada, o una coma), el signo que piden las palabras."""
         said = self._sentence_so_far(previous)
-        last, first = _bare(said[-1]) if said else "", _bare(text.split()[0])
+        new = [_bare(word) for word in text.split()] + [""]
+        last, first = _bare(said[-1]) if said else "", new[0]
         if not last or last in self._not_last:
             return heard
-        if self._always_starts.match(text) or self._exclaims.fullmatch(" ".join(map(_bare, text.split()))) or (previous.end == "!" and first in self._starts):
+        if self._always_starts.match(text) or self._exclaims.fullmatch(" ".join(new[:-1])) or (previous.end == "!" and first in self._starts):
             return "."
         if heard:
             return heard
@@ -232,9 +238,17 @@ class NaturalPunctuation:
             return ","
         if self._aside.fullmatch(" ".join(map(_bare, said))) and first not in self._not_last and first not in ("é", "es"):
             return ","
-        if silence >= LONG_SILENCE and first in self._starts and len(said) >= LONG_SENTENCE and _bare(said[0]) not in self._unfinished:
-            return "."
-        return ""
+        if len(said) < LONG_SENTENCE or _bare(said[0]) in self._unfinished:
+            return ""
+        another = first not in self._joins | self._goes_on or self._opens_another.match(text)
+        return "." if (silence >= LONG_SILENCE and another) or (first in self._starts and new[1] in self._verbs) else ""
+
+    def warm_up(self):
+        """La primera vez tarda el doble: que no sea con lo que se dicta."""
+        silence = numpy.zeros(int(TAIL * RATE), numpy.int16)
+        for hearing in [self._at_once.submit(self._hear, silence) for _ in range(3)]:
+            hearing.result()
+        self.pauses(silence)
 
     def begin(self, data, previous=None):
         """Empieza a oír la frase (16 kHz, 16 bits). `previous`: el Heard de la anterior."""
@@ -296,9 +310,12 @@ class NaturalPunctuation:
         text = " ".join(map(str, words))
         if joint in ("", ","):      # "um teste (pausa) ou melhor, dois": suena igual que "o melhor"
             text = re.sub(r"^o(?= melhor,)", "ou", text, flags=re.I)
+        text = re.sub(r"(?<=, )o(?= melhor,)", "ou", text)
         text = with_commas(text, self._language)
         if joint in ("", ","):
             joint = self._joint_by_words(previous, text, listening.at - len(samples) / RATE - previous.at, joint)
         if joint == "." and previous.end in ("?", "!"):
             joint = previous.end
+        if joint == "?" and not sentences and _bare(words[0]) == self._or and len(words) >= SHORTEST_SENTENCE:
+            end = "?"       # "está quente? Ou está frio?"
         return Heard(text, "." if end == "," else end, joint, samples[-int(TAIL * RATE):], previous, listening.at)

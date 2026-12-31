@@ -155,14 +155,18 @@ class Marks(unittest.TestCase):
 
     def test_the_best_or_rather(self):
         self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor, dois testes"), (",", "ou melhor, dois testes"))
+        self.assertEqual(self.listen(sound(2.5), result("Fiz", "um", "teste,", "o", "melhor,", "dois.")).text, "Fiz um teste, ou melhor, dois")
         self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor dos testes"), ("", "O melhor dos testes"))
         self.assertEqual(self.after_a_pause("Fiz um teste", "O melhor, na verdade", joined="."), (".", "O melhor, na verdade"))
 
     def test_a_long_silence_and_another_subject(self):
         long = "O relatório de ontem ficou pronto de tarde"
-        for before, after, silence, expected in ((long, "ele está bom", 6, "."), (long, "ele está bom", 2, ""), (long, "de verdade", 6, ""),
-                                                 ("O relatório pronto", "ele está bom", 6, ""), ("Quando " + long.lower(), "ele saiu", 6, ""),
-                                                 (long + " para", "ele ver", 6, "")):
+        for before, after, silence, expected in ((long, "falta o outro", 6, "."), (long, "falta o outro", 2, ""), (long, "de verdade", 6, ""),
+                                                 (long, "como seria bom", 6, ""), (long, "na minha opinião", 6, "."), (long, "na minha casa", 6, ""),
+                                                 ("O relatório pronto", "falta outro", 6, ""), ("Quando " + long.lower(), "falta outro", 6, ""),
+                                                 (long + " para", "ele ver", 6, ""),
+                                                 (long, "ele está bom", 1, "."), (long, "ele bom", 1, ""), (long, "hoje está bom", 1, ""),
+                                                 ("O relatório pronto", "ele está bom", 1, ""), ("Quando " + long.lower(), "ele está bom", 1, "")):
             with self.subTest(before=before, after=after, silence=silence):
                 self.assertEqual(self.after_a_pause(before, after, silence)[0], expected)
         self.assertEqual(self.after_a_pause("ficou pronto", "ele está bom", 6, chain=[("Oi. O relatório de ontem", "."), ("de manhã", "")])[0], ".")
@@ -171,9 +175,17 @@ class Marks(unittest.TestCase):
 
     def test_an_exclamation_by_its_words(self):
         for said, end in (("Que bom.", "!"), ("Feliz ano novo para todos.", "!"), ("Que bom que você veio.", "!"), ("Que bom dia para sair.", "."),
-                          ("Nossa casa.", "."), ("Parabéns?", "?")):
+                          ("Nossa casa.", "."), ("Parabéns?", "?"),
+                          ("Felicidades pelo seu aniversário.", "!"), ("Felicidade é importante.", "."), ("E você, o que acha.", "?")):
             with self.subTest(said):
                 self.assertEqual(self.listen(sound(1.5), result(*said.split())).end, end)
+
+    def test_an_alternative_question(self):
+        for before, end, after, expected in (("Está quente", "?", "ou está frio", "?"), ("Está quente", ".", "ou está frio", "."), ("Está quente", "?", "o carro parou", ".")):
+            with self.subTest(before=before, end=end, after=after):
+                marked = self.listen(sound(1.5), result(*after.split()[:-1], after.split()[-1] + "."),
+                                     joined=result("Está", "quente.", 1.2, *after.split()), previous=Heard(before, end, None, sound(2.0)))
+                self.assertEqual(marked.end, expected)
 
     def test_after_an_exclamation(self):
         marked = self.listen(sound(1.5), result("Eu", "vou."), joined=result("Que", "bom.", 1.2, "Eu", "vou"), previous=Heard("que bom", "!", None, sound(2.0)))
@@ -309,7 +321,7 @@ class Written(unittest.TestCase):
         self.assertEqual([phrase["heard"].previous is None for phrase in self.who.last_phrases], [True, True, False, False, False])
 
     def test_dictation_mode_is_not_text(self):
-        for said in ("modo ditado", "Modo de talho."):
+        for said in ("modo ditado", "Modo de talho.", "módulo ditado"):
             self.assertEqual(self.say(said, end=None), "")
             self.assertTrue(self.who.dictation_mode)
         self.assertEqual(self.say("ditado", end=None), "Ditado")
@@ -386,6 +398,26 @@ class Asked(unittest.TestCase):
         self.assertEqual(self.write_down("Está", "tudo", "bem?"), ("local", "está tudo bem?"))
         self.assertEqual(self.write_down("Está", "tudo", "bem."), ("local", "está tudo bem"))
         self.assertEqual(self.who._punctuated["está tudo bem"].end, ".")
+
+    def test_it_is_ready_before_the_first_phrase(self):
+        """La primera escucha tarda más: se hace al entrar en el dictado, y solo una vez."""
+        heard = []
+        self.who._writer = types.SimpleNamespace(hear=lambda samples: heard.append(len(samples)) or result("Um"))
+        with mock.patch.object(xulia2, "SileroVoiceActivityDetector", Detector):
+            self.who._warm_up_dictation()
+            self.assertEqual(len(heard), 3)
+            self.who._warm_up_dictation()
+        self.assertEqual(len(heard), 3)
+        self.assertIsNotNone(self.who._natural)
+        self.who._writer = None
+        self.who._warm_up_dictation()
+        with mock.patch.object(self.who, "_warm_up_dictation") as ready, contextlib.redirect_stdout(io.StringIO()):
+            self.who._start_dictating()
+            for _ in range(100):
+                if ready.called:
+                    break
+                time.sleep(0.01)
+            ready.assert_called_once()
 
     def test_the_exclamation_is_written(self):
         self.assertEqual(self.write_down("Que", "bom."), ("local", "que bom!"))

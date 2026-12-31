@@ -1695,6 +1695,7 @@ class VoiceControlAssistant:
 
     def _start_dictating(self):
         self.dictation_mode = True
+        threading.Thread(target=self._warm_up_dictation, daemon=True).start()
         self._update_tray_icon()
         self.notify("Modo dictado activado")
         self._say('dictation_on')
@@ -1720,6 +1721,14 @@ class VoiceControlAssistant:
             self._natural = writer, self.language, natural_punctuation.NaturalPunctuation(
                 writer.hear, self.language, SileroVoiceActivityDetector())
         return self._natural[2]
+
+    def _warm_up_dictation(self):
+        try:
+            natural = self._natural is None and self._natural_punctuation(self._writer)
+            if natural:
+                natural.warm_up()
+        except Exception as exc:
+            print("Dictado local:", type(exc).__name__, exc)
 
     def _last_heard(self):
         last = (getattr(self, 'last_phrases', None) or [None])[-1]
@@ -2108,7 +2117,7 @@ class VoiceControlAssistant:
         for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
             if key == 'deactivate' and not re.search("dorm", phrase, re.I):
                 continue    # "desactivar" a secas, dictando, es una palabra
-            if key == 'dictation_on' and not re.match(r"modo\s", phrase, re.I):
+            if key == 'dictation_on' and not re.match(r"m[oó]d", phrase, re.I):
                 continue    # "ditado" a secas se escribe; "modo ditado", de quien no sabe si ya está, no
             if key in ('first_page', 'last_page') and not re.match(r"ir\s", phrase, re.I):
                 continue    # "primera página" se escribe; "ir al principio" lleva allí
