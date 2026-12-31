@@ -19,6 +19,7 @@ import ia
 import xulia2
 from comun import guardar_json, leer_json
 from status_panel import texts_for
+from tests.test_everyday import nothing_marked
 
 LANGUAGES = {'pt': 'pt-BR', 'es': 'es-ES'}
 
@@ -51,7 +52,7 @@ class Base(unittest.TestCase):
         a.active, a.dictation_mode, a.spell_mode, a._single_shift = True, False, False, False
         a.grid, a._scroller = mock.Mock(visible=False), mock.Mock(direction=None)
         a._pending_repeat = a._panel_last = a._correction_window = a.status_panel = a._ia_confirm = a._ia_notice = None
-        a._ia_epoch, a.notify, a._say = 0, mock.Mock(), mock.Mock()
+        a._ia_epoch, a.notify, a._say, a._words = 0, mock.Mock(), mock.Mock(), nothing_marked()
         self.window = 7
         a._foreground_window = lambda: self.window
         a.ia = ia.IA(lambda: a.language, a._listening_engine, lambda d: None)

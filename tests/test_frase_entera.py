@@ -13,6 +13,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 import xulia2  # noqa: E402
+from tests.test_everyday import nothing_marked  # noqa: E402
 
 # de la guía DOCS/COMANDOS_x2
 GUIDE = {"es-ES": """mostrar rejilla|ocultar rejilla|modo deletrear|modo dictado|enter|tecla enter|tabulador|tecla tabulador|escape|
@@ -56,7 +57,7 @@ def assistant(language):
     result._scroller = mock.Mock(direction=None)
     result.grid = mock.Mock(visible=False)
     result.notify = mock.Mock(return_value=None)
-    result._blind = set()
+    result._blind, result._words = set(), nothing_marked(language)
     result.ran = []
     for key in result._command_handlers:
         result._command_handlers[key] = lambda m, t, n, key=key: result.ran.append(key) or True

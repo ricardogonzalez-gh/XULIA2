@@ -8,6 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import dictation
 import xulia2
+from tests.test_everyday import nothing_marked  # noqa: E402
 from dictation import INTRO
 
 load = xulia2.VoiceControlAssistant._load_replacements_from_file
@@ -84,7 +85,7 @@ class Writing(unittest.TestCase):
         self.who = who = xulia2.VoiceControlAssistant.__new__(xulia2.VoiceControlAssistant)
         self.done, self.document, self.window, self.title = [], None, 7, "Documento"
         who.dictation_replacements, who.literal_word, who.last_phrases, who._dictated, who._blind = PT, "literal", [], None, set()
-        who.notify, who._end_selection = mock.Mock(), mock.Mock()
+        who.notify, who._end_selection, who._words = mock.Mock(), mock.Mock(), nothing_marked()
         who._paste_text = lambda text, settle=0: self.done.append(text) or True
         user32 = mock.Mock(GetForegroundWindow=lambda: self.window)
         for target, name, value in ((xulia2.ctypes, "windll", mock.Mock(user32=user32)), (xulia2, "in_google_docs", lambda: False), (xulia2, "window_title", lambda window: self.title),

@@ -20,6 +20,7 @@ sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 import everyday  # noqa: E402
 import status_panel  # noqa: E402
+import voice_editing  # noqa: E402
 import xulia2  # noqa: E402
 
 # (portugués, español) -> lo que se pulsa
@@ -40,6 +41,11 @@ PRESSED = {
 }
 
 
+def nothing_marked(language="pt-BR"):
+    """La corrección por voz donde no se puede leer el texto: no mira ninguna ventana."""
+    return voice_editing.WordEditor(mock.Mock(), mock.Mock(), mock.Mock(), lambda: 1, lambda: language, docs=lambda: True)
+
+
 def assistant(language="pt-BR"):
     """El asistente con sus reglas y acciones de verdad. `pressed` recoge las teclas."""
     result = object.__new__(xulia2.VoiceControlAssistant)
@@ -52,8 +58,10 @@ def assistant(language="pt-BR"):
     result._pending_repeat = result._panel_last = result._correction_window = result.pending_accent = result.mouse_direction = None
     result.grid, result.speaker, result.icon = mock.Mock(visible=False), mock.Mock(), None
     result.notify, result._dictated, result._blind = mock.Mock(return_value=None), None, set()
+    result.last_phrases = []
     result._scroller = everyday.PageScroller(turn=mock.Mock())
     result._snapper, result._editor = mock.Mock(), mock.Mock()
+    result._words = nothing_marked(language)
     result._editor.words.return_value = result._editor.lines.return_value = result._editor.paragraphs.return_value = 1
     return result
 
@@ -284,14 +292,10 @@ class Spoken(unittest.TestCase):
                 who._editor.words.reset_mock()
                 self.dictate(who, phrase)
                 who._editor.words.assert_called_once_with(1, False)
-            for word, keys, outcome in (("carro ", [], None), ("", [], "failed"), (None, ["ctrl+shift+left"], None)):
-                self.pressed.clear()
-                who.notify.reset_mock()
-                who.last_phrases, who._dictated = [{"text": "o carro", "hwnd": 1, "before": ""}], "algo"
-                with mock.patch.object(xulia2, "select_last_word", lambda: word), mock.patch.object(xulia2, "in_google_docs", lambda: False):
-                    self.dictate(who, select)
-                self.assertEqual((self.pressed, who.notify.call_args.kwargs.get("failed")), (keys, outcome))
-                self.assertEqual(bool(who.last_phrases), outcome == "failed", "lo de después sustituye a la palabra: ya no se borra por letras")
+            self.pressed.clear()
+            who.last_phrases, who._dictated = [{"text": "o carro", "hwnd": 1, "before": ""}], "algo"
+            self.dictate(who, select)
+            self.assertEqual((self.pressed, who.last_phrases, who._dictated), (["ctrl+shift+left"], [], None), "aquí no se puede leer: con teclas")
             who._dictate_text.assert_not_called()
 
     def test_several_phrases_are_taken_back(self):
@@ -310,21 +314,13 @@ class Spoken(unittest.TestCase):
         who._dictate_text.assert_called_once()
 
     def test_the_word_that_is_selected(self):
-        from last_word import last_word, select_last_word
+        from last_word import last_word
         for before, word in (("o que você acho", "acho"), ("Bom dia, ", "dia, "), ("acho...", "acho..."), ("um\n", ""), ("", ""), ("...", "")):
             self.assertEqual(last_word(before), word)
-        document = mock.Mock()
-        document.before.return_value = "Uma linha\nbom dia"
-        self.assertEqual(select_last_word(document), "dia")
-        place = document._selection.return_value.Clone.return_value
-        self.assertEqual((place.MoveEndpointByUnit.call_args.args[2], place.Select.call_count), (-3, 1))
-        document.before.return_value = None
-        self.assertIsNone(select_last_word(document))
-        self.assertEqual(place.Select.call_count, 1)
 
     def test_dictating_the_same_words_inside_a_sentence_are_written(self):
-        written = {"pt-BR": ("o início foi bom", "no final deu certo", "primeira página", "última página", "vou apagar três palavras", "selecionar tudo", "desativar", "vou selecionar palavra por palavra", "é bom excluir palavra repetida"),
-                   "es-ES": ("el inicio fue bueno", "al final salió bien", "primera página", "última página", "voy a borrar tres palabras", "seleccionar todo", "desactivar")}
+        written = {"pt-BR": ("o início foi bom", "no final deu certo", "primeira página", "última página", "vou apagar três palavras", "desativar", "vou selecionar palavra por palavra", "é bom excluir palavra repetida"),
+                   "es-ES": ("el inicio fue bueno", "al final salió bien", "primera página", "última página", "voy a borrar tres palabras", "desactivar")}
         for language, phrases in written.items():
             who = assistant(language)
             who.dictation_mode, who._dictate_text = True, mock.Mock()
