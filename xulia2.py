@@ -56,6 +56,7 @@ import dictation
 import everyday
 import app_switch
 from help_sheet import HelpSheet
+import open_menu
 
 # Números en portugués; se suman a las tablas de números de más abajo, que son del español.
 NUMEROS_PT = {
@@ -3702,14 +3703,16 @@ class VoiceControlAssistant:
 
     def _cancel(self):
         """"cancelar" fuera de los modos que ya lo atienden: para y suelta todo lo que siga en marcha.
-        No pulsa Escape (eso se pide con "escape"), salvo con algo a medio arrastrar: soltarlo lo dejaría caer."""
-        if getattr(self, '_mouse_held', False):
+        Escape (eso se pide con "escape") solo lo pulsa con un menú abierto o con algo a medio arrastrar: soltarlo lo dejaría caer."""
+        dragging = getattr(self, '_mouse_held', False)
+        if dragging:
             pyautogui.press('esc')
         self._release_inputs()
         self._pending_repeat = self.pending_accent = None
         self.spell_mode = self._spelling_from_dictation = False
         self._update_tray_icon()
-        self.notify("Cancelado", toast=False)
+        closed = not dragging and open_menu.close(pyautogui.press)
+        self.notify("Menú cerrado" if closed else "Cancelado", toast=False)
         return True
 
     def _leave(self):
