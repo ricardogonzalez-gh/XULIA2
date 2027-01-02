@@ -37,7 +37,7 @@ Sinais: aspas | abrir parênteses | fechar parênteses | hífen | sinal arroba |
 Comandos: risca isso = apaga a última frase | apagar palavra | apagar três palavras | apagar linha | desfazer | modo soletrar | sair do ditado
 Cursor: início = da linha | final = da linha | ir para o começo = do texto | ir para o fim = do texto | seta direita três vezes
 
-Corrigir: selecionar casa = marca a palavra casa; diga a certa | apagar casa | selecionar palavra = a última | selecionar de casa até rua | selecionar linha | selecionar tudo | ir para depois de casa | juntar = tira o espaço | era texto = escreve o que virou comando
+Corrigir: selecionar casa = marca a palavra casa; diga a certa | apagar casa = apaga a palavra; com «a» antes dela é texto | selecionar palavra = a última | selecionar linha | selecionar tudo | ir para depois de casa | era texto = escreve o que virou comando
 """,
         'spell': """
 Letras: alfa = a | bravo = b | claro = c | delta = d | eco = e | faca = f | gato = g | hotel = h | índia = i
@@ -85,7 +85,7 @@ Signos: comillas | abrir paréntesis | cerrar paréntesis | guion | signo arroba
 Órdenes: borrar última frase | borrar palabra | borrar tres palabras | borrar línea | deshacer | modo deletrear | salir del dictado
 Cursor: inicio = de la línea | final = de la línea | ir al principio = del texto | ir al final = del texto | flecha derecha tres veces
 
-Corregir: seleccionar casa = marca la palabra casa; di la correcta | borrar casa | seleccionar palabra = la última | seleccionar desde casa hasta calle | seleccionar línea | seleccionar todo | ir después de casa | juntar = quita el espacio | era texto = escribe lo que se tomó por orden
+Corregir: seleccionar casa = marca la palabra casa; di la correcta | borrar casa = borra la palabra; con «la» delante es texto | seleccionar palabra = la última | seleccionar línea | seleccionar todo | ir después de casa | era texto = escribe lo que se tomó por orden
 """,
         'spell': """
 Letras: alicante = a | bilbao = b | cádiz = c | dinamarca = d | españa = e | francia = f | gerona = g | huelva = h | italia = i
