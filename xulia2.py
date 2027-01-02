@@ -2100,7 +2100,7 @@ class VoiceControlAssistant:
         self._words.forget()
         return self._delete_text(order.unit, order.count, order.ahead)
 
-    _EDITS = {'key': _press_while_dictating, 'unit': _delete_while_dictating, 'format': lambda self, order: self._send_shortcut(order.target)}
+    _EDITS = {'key': _press_while_dictating, 'unit': _delete_while_dictating}
 
     def _select_with_keys(self, what):
         """Donde no se puede leer el texto."""
