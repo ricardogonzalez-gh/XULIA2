@@ -42,7 +42,7 @@ def _pieces(phrase, rules, literal, only_orders):
     return [(text, output) for text, output in pieces if output is not None or text.strip()]
 
 
-def _readable(text):
+def readable(text):
     """Cada programa separa los párrafos a su manera, y las páginas web meten espacios duros y caracteres invisibles."""
     return re.sub("[\u200b\u2060\ufeff]", "", text).replace("\r\n", "\n").translate({13: "\n", 11: "\n", 0x2029: "\n", 0xA0: " "})
 
@@ -50,7 +50,7 @@ def _readable(text):
 class _Page:
     """Lo que se va escribiendo a continuación de `before` (None: no se sabe qué hay antes del cursor)."""
     def __init__(self, before):
-        self.before = None if before is None else _readable(before)
+        self.before = None if before is None else readable(before)
         self.written, self.capital = "", False
 
     @property
@@ -67,7 +67,7 @@ class _Page:
 
     def words(self, text):
         text = " ".join(text.split())
-        sentence_start = self._tail is not None and _SENTENCE_END.search(self._tail) and not self._tail.rstrip().endswith("...")
+        sentence_start = self._tail is not None and _SENTENCE_END.search(self._tail) and not self._tail.rstrip(" ").endswith("...")
         if self.capital or sentence_start:
             text = re.sub(r"[^\W\d_]", lambda letter: letter.group().upper(), text, count=1) if not text[:1].isdigit() else text
         self.capital = False
@@ -78,6 +78,14 @@ class _Page:
             self.written += symbol
         else:
             self.written += " " + symbol
+
+
+def has_orders(phrase, rules, literal="literal"):
+    """¿Se dijo algún signo o alguna tecla, y no solo palabras?"""
+    pieces = _pieces(phrase, rules, literal, True)
+    if any(output is None for _, output in pieces):
+        pieces = _pieces(phrase, rules, literal, False)
+    return any(output is not None for _, output in pieces) or bool(re.search(rf"\b{re.escape(literal)}\b", phrase, re.I))
 
 
 def compose(phrase, rules, before=None, literal="literal"):

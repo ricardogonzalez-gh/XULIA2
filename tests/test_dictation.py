@@ -8,6 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import dictation
 import xulia2
+from tests.test_everyday import nothing_marked  # noqa: E402
 from dictation import INTRO
 
 load = xulia2.VoiceControlAssistant._load_replacements_from_file
@@ -68,9 +69,12 @@ class Compose(unittest.TestCase):
     def test_capital_letter_and_space_follow_what_is_already_written(self):
         self.check(PT, (("", "tudo certo", "Tudo certo"), ("Oi.", "tudo certo", " Tudo certo"), ("Oi. ", "tudo certo", "Tudo certo"), ("Oi\r", "tudo certo", "Tudo certo"),
                         ("Oi", "tudo certo", " tudo certo"), ("Oi\xa0", "tudo certo", "tudo certo"), ("\ufeff", "tudo certo", "Tudo certo"),
-                        ("Pois é...", "tudo certo", " tudo certo"), ("Oi (", "tudo certo", "tudo certo"), ("(", "tudo certo", "Tudo certo"), (None, "tudo certo", "tudo certo")))
+                        ("Pois é...", "tudo certo", " tudo certo"), ("Pois é...\n\n", "tudo certo", "Tudo certo"), ("Oi (", "tudo certo", "tudo certo"), ("(", "tudo certo", "Tudo certo"), (None, "tudo certo", "tudo certo")))
 
     def test_literal_writes_the_word(self):
+        self.check(PT, (("", "no que se refere à vírgula e ao ponto final", "No que se refere à vírgula e ao ponto final"),
+                        ("", "falta um ponto de interrogação", "Falta um ponto de interrogação"), ("", "em dois pontos da cidade", "Em dois pontos da cidade"),
+                        ("", "comprei pão vírgula leite dois pontos", "Comprei pão, leite:")))
         self.check(PT, (("Oi", "literal vírgula", " vírgula"), ("Oi", "literal confirmar", " confirmar"), ("Oi", "literal", " literal"),
                         ("", "a palavra literal vírgula é curta", "A palavra vírgula é curta")))
 
@@ -81,7 +85,7 @@ class Writing(unittest.TestCase):
         self.who = who = xulia2.VoiceControlAssistant.__new__(xulia2.VoiceControlAssistant)
         self.done, self.document, self.window, self.title = [], None, 7, "Documento"
         who.dictation_replacements, who.literal_word, who.last_phrases, who._dictated, who._blind = PT, "literal", [], None, set()
-        who.notify, who._end_selection = mock.Mock(), mock.Mock()
+        who.notify, who._end_selection, who._words = mock.Mock(), mock.Mock(), nothing_marked()
         who._paste_text = lambda text, settle=0: self.done.append(text) or True
         user32 = mock.Mock(GetForegroundWindow=lambda: self.window)
         for target, name, value in ((xulia2.ctypes, "windll", mock.Mock(user32=user32)), (xulia2, "in_google_docs", lambda: False), (xulia2, "window_title", lambda window: self.title),

@@ -45,7 +45,12 @@ import webbrowser
 from numbered_buttons import NumberedButtons, _in_time, spoken_number, window_title
 from click_by_name import click_by_name
 from speech import Speaker, speech_enabled, speech_volume
-from listening import GoogleSpeech, PhraseListener
+from listening import GoogleSpeech, PhraseListener, SileroVoiceActivityDetector
+import local_commands
+import local_dictation
+import spelling
+from vocabulary import Vocabulary
+import voice_editing
 from text_editing import Document, TextEditor, in_google_docs
 import dictation
 import everyday
@@ -420,7 +425,8 @@ class VoiceControlAssistant:
         self._phrase_queue = Queue()
         self._google = GoogleSpeech(self.recognizer)
         self._listener = PhraseListener(self._recognize_phrase, self._phrase_is_complete,
-                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started)
+                                        lambda: self.active and self.dictation_mode, on_voice=self._voice_started,
+                                        may_go_on=self._may_go_on)
         self._mic_failed = False          # ya se avisó de que el micrófono no responde
         self._google_down_until = 0       # sin Internet: hasta entonces se usa Vosk sin esperar a Google
         self._mouse_held = False          # "ratón mantener"
@@ -464,6 +470,10 @@ class VoiceControlAssistant:
         self._scroller = everyday.PageScroller()
         self._snapper = everyday.WindowSnapper()
         self._editor = TextEditor(pyautogui)
+        self._words = voice_editing.WordEditor(
+            pyautogui.press, lambda text: self._paste_text(text, settle=0.12), lambda: pyautogui.hotkey('ctrl', 'z'),
+            lambda: ctypes.windll.user32.GetForegroundWindow(), lambda: self.language,
+            lambda word: spelling.suggestions(word, self.language), self._sign_called)
         # None makes SpeechRecognition use the operating system's default input.
         self.mic_index = None
         self.commands = self._build_command_patterns()
@@ -474,6 +484,8 @@ class VoiceControlAssistant:
         self.command_queue = Queue()
         self.icon = None
         self.running = True
+        for use in (local_commands.COMMANDS, local_commands.DICTATION):
+            self._use_engine(local_commands.chosen_engine(use), use)
         # Correction dialog GUI thread state
         self._tk_queue = Queue()
         # Modo botones numerados: la ventana de números vive en el hilo de Tk (por _tk_queue).
@@ -748,8 +760,8 @@ class VoiceControlAssistant:
             "grid_fine": self._handle_grid_fine,
             "buttons_show": self._handle_buttons_show,
             "dictation_off": lambda m, t, n: (setattr(self, 'dictation_mode', False) or self._update_tray_icon() or self.notify("Modo dictado desactivado") or self._say('dictation_off') or True),
-            "dictation_on": lambda m, t, n: (setattr(self, 'dictation_mode', True) or self._update_tray_icon() or self.notify("Modo dictado activado") or self._say('dictation_on') or True),
-            "correct_last": lambda m, t, n: (self._delete_last_phrase() or True),
+            "dictation_on": lambda m, t, n: self._start_dictating(),
+            "correct_last": self._handle_correct_last,
             "correct_word": self._select_previous_word,
             "cell_click": self._handle_cell_click,
             "mouse_up": lambda m, t, n: (setattr(self, 'mouse_direction', 'up') or self.notify("Ratón arriba", toast=False) or True),
@@ -823,6 +835,9 @@ class VoiceControlAssistant:
             "desplazar_parar": lambda m, t, n: (self._scroller.stop() or True),
             "cancelar": lambda m, t, n: self._cancel(),
             "salir_xulia": lambda m, t, n: self._leave(),
+            "motor_comandos": lambda m, t, n: self._change_engine(m.lastgroup),
+            # quien dice con qué quiere dictar, quiere dictar: sin esto, lo siguiente se tomaba por órdenes
+            "motor_dictado": lambda m, t, n: self._change_engine(m.lastgroup, local_commands.DICTATION) and self._start_dictating(),
             "cursor_up": lambda m, t, n: (pyautogui.press('up') or True),
             "cursor_down": lambda m, t, n: (pyautogui.press('down') or True),
             "cursor_left": lambda m, t, n: (pyautogui.press('left') or True),
@@ -1092,7 +1107,8 @@ class VoiceControlAssistant:
         heard_time, heard, verdict = last if last else (0.0, '', None)
         listener = getattr(self, '_listener', None)
         return PanelState(mode, self.language, heard, heard_time, verdict, chips,
-                          listener.now() if listener else (None, 0.0), bool(getattr(self, '_google_down_until', 0)))
+                          listener.now() if listener else (None, 0.0), bool(getattr(self, '_google_down_until', 0)),
+                          self._words.lines if mode == 'dictation' else ())
 
     def _update_tray_icon(self):
         if self.icon is not None:
@@ -1409,6 +1425,8 @@ class VoiceControlAssistant:
     def stop(self):
         self.running = False
         self.active = False
+        if self._local is not None:
+            self._local.stop()
         self._release_inputs()
         self.speaker.stop()
         self.grid.hide()
@@ -1565,7 +1583,229 @@ class VoiceControlAssistant:
     def _recognize_phrase(self, audio, captured_end):
         """(motor, texto), o None si solo se oyó la propia voz de respuesta. Se llama desde listening.py."""
         audio = self.speaker.without_own_voice(audio, captured_end)
-        return None if audio is None else self._recognize_audio(audio)
+        if audio is None:
+            return None
+        if self.active and self.dictation_mode:     # cualquier frase vale: la lista cerrada aquí no entra
+            return self._write_down(audio) or self._recognize_audio(audio)
+        local = self._local
+        if local is None or not local.ready:
+            return self._recognize_audio(audio)
+        guess = local.recognize(audio)
+        if guess.order or local.is_conversation(guess):
+            return 'local', guess.text
+        engine, text = self._recognize_audio(audio)
+        if text and not self._can_be_done_now(text):
+            better = local.better(text, guess)
+            if better:
+                return engine + '+local', better
+        return engine, text or guess.text
+
+    # Reconocer en el equipo (ver local_commands.py). Lo que está en uso; None: Google
+    _local = None       # LocalCommands, para las órdenes
+    _writer = None      # OpenModel, para dictar
+    _model = None       # el OpenModel cargado, que comparten
+    _wanted = {}        # lo último que se pidió, {uso: motor}
+    _exits = None       # Vocabulary de lo que se dice dictando
+    _google_down_until = 0
+    _starting_engine = threading.Lock()     # de uno en uno
+    _choosing_engine = threading.Lock()
+
+    def _use_engine(self, engine, use=local_commands.COMMANDS, chosen=False):
+        """Cambia de reconocedor sin dejar de escuchar: mientras el nuevo arranca, vale el de antes.
+        `chosen`: lo pidió la persona, y si se puede queda para la próxima vez."""
+        with self._choosing_engine:
+            self._wanted = {**self._wanted, use: engine}
+            old = self._put_engine(use, None) if engine == 'google' else None
+        what = "Dictado" if use == local_commands.DICTATION else "Órdenes"
+        if engine == 'google':
+            if use == local_commands.COMMANDS and old is not None:
+                old.stop()
+            if chosen:
+                local_commands.choose_engine(engine, use)
+                self.notify(f"{what}: reconocimiento de Google")
+            if use == local_commands.DICTATION:
+                self._natural = None        # son 130 MB
+            if 'local' not in self._wanted.values():
+                self._model = None
+            return
+
+        def start():
+            with self._starting_engine:
+                if self._wanted.get(use) != engine or not self.running:
+                    return
+                new = self._start_engine(engine, use)
+                if new is None:
+                    self.notify("Ese reconocimiento no está instalado: sigue el de antes", failed='failed' if chosen else None)
+                    return
+                with self._choosing_engine:
+                    still = self._wanted.get(use) == engine and self.running    # ¿o mientras arrancaba se pidió otro?
+                    old = self._put_engine(use, new) if still else new
+                if use == local_commands.COMMANDS and old is not None:
+                    old.stop()
+                if not still:
+                    return
+            if chosen:
+                local_commands.choose_engine(engine, use)
+            self.notify(f"{what}: reconocimiento en este equipo")
+        threading.Thread(target=start, daemon=True).start()
+
+    def _put_engine(self, use, new):
+        """Pone el nuevo y devuelve el que había."""
+        name = '_writer' if use == local_commands.DICTATION else '_local'
+        old = getattr(self, name)
+        setattr(self, name, new)
+        return old
+
+    def _start_engine(self, engine, use):
+        """El motor listo para usar, o None si no está instalado."""
+        rules = {key: rule for key, rule in self.commands.items() if key in self._command_handlers}
+        if engine == 'local' and self._model is None:
+            model = local_commands.OpenModel(self.language)
+            try:
+                model.start()
+                self._model = model
+            except Exception as exc:
+                print("Reconocimiento local: sin modelo:", exc)
+                return None
+        if use == local_commands.DICTATION:
+            self._exits = Vocabulary({key: rules[key] for key in self._ALSO_BY_SOUND if key in rules}, self.language)
+            return self._model
+        new = local_commands.LocalCommands(Vocabulary(rules, self.language), self.language, self._can_be_done_now, engine,
+                                           self._model if engine == 'local' else None)
+        new.start()
+        return new if new.ready else None
+
+    def _start_dictating(self):
+        self.dictation_mode = True
+        threading.Thread(target=self._warm_up_dictation, daemon=True).start()
+        self._update_tray_icon()
+        self.notify("Modo dictado activado")
+        self._say('dictation_on')
+        return True
+
+    def _change_engine(self, engine, use=local_commands.COMMANDS):
+        self._use_engine(engine, use, chosen=True)
+        return True
+
+    # Dictando, lo que suena casi a "sair do ditado" se pregunta también a Google: quien no consigue salir se queda
+    # escribiendo órdenes, y salir sin querer pierde lo dictado.
+    MAYBE_AN_EXIT, SURELY_AN_EXIT = 0.2, 0.13
+
+    _natural = None         # (modelo, idioma, NaturalPunctuation o None)
+    _one_natural = threading.Lock()     # se prepara al entrar en el dictado, y puede llegar antes la primera frase
+    _punctuated = {}        # texto reconocido -> natural_punctuation.Heard, hasta que se escriba
+
+    def _natural_punctuation(self, writer):
+        """El que pone los puntos y las comas que no se dicen; None si falta con qué."""
+        if SileroVoiceActivityDetector is None or not hasattr(writer, 'folder'):
+            return None
+        with self._one_natural:
+            if self._natural is None or self._natural[:2] != (writer, self.language):
+                natural = None
+                try:
+                    from natural_punctuation import NaturalPunctuation, TextModel    # necesita numpy, que viene con el modelo
+                    natural = NaturalPunctuation(TextModel(os.path.join(writer.folder, "puntuacion")), SileroVoiceActivityDetector(), self.language)
+                    natural.warm_up()
+                except Exception as exc:
+                    print("Dictado local: los signos hay que decirlos:", type(exc).__name__, exc)
+                self._natural = writer, self.language, natural
+            return self._natural[2]
+
+    def _warm_up_dictation(self):
+        writer = self._writer
+        try:
+            if writer is not None and (self._natural is None or self._natural[0] is not writer):
+                self._natural_punctuation(writer)
+                writer.text(bytes(2 * 5 * local_commands.RATE))     # también la primera escucha tarda más
+        except Exception as exc:
+            print("Dictado local:", type(exc).__name__, exc)
+
+    # (lo que se oyó, palabras en las que puede acabar ahora) de la frase que se dejó para ir a corregir. El signo que la separa
+    # de la siguiente aún no está escrito: si se vuelve al final a seguir dictando, le toca
+    _set_aside = None
+
+    def _heard_just_now(self):
+        last = (getattr(self, 'last_phrases', None) or [None])[-1]
+        return last.get('heard') if isinstance(last, dict) else None
+
+    def _last_heard(self):
+        return self._heard_just_now() or (self._set_aside[0] if self._set_aside else None)
+
+    def _cursor_moved(self):
+        """"Borrar última frase" retrocede tantas letras como tenía: con el cursor en otro sitio borraría otro texto."""
+        heard, last = self._last_heard(), self.last_phrases[-1]['text'] if self.last_phrases else ""
+        known = self._set_aside[1] if self._set_aside and not self._heard_just_now() else ()
+        self._set_aside = (heard, (*known, self._ending(last))) if heard else None
+        self.last_phrases, self._dictated = [], None
+
+    @staticmethod
+    def _ending(text):
+        return (re.findall(r"\w+\W*\Z", text) or [""])[0].rstrip().lower()
+
+    def _nothing_after_cursor(self):
+        sides = None if in_google_docs() else _in_time(lambda: Document().sides(), 0.4)
+        return sides is not None and not sides[2].strip()
+
+    def _write_down(self, audio):
+        """Lo dictado, reconocido en el equipo; None si aquí no se puede o no se entendió nada."""
+        writer = self._writer
+        if writer is None:
+            return None
+        try:
+            data, natural, result = local_commands.to_16k(audio), self._natural_punctuation(writer), None
+            if natural is None:
+                heard = writer.text(data)
+            else:
+                result = writer.hear(data)
+                heard = result.text.strip()
+        except Exception as exc:
+            print("Dictado local:", type(exc).__name__, exc)
+            return None
+        if not heard:
+            return None
+
+        def is_order(text):
+            return self._order_while_dictating(text) is not None
+        if is_order(heard):
+            return 'local', heard
+        far, exit_phrase = self._exits.nearest(heard)
+        if far <= self.MAYBE_AN_EXIT:
+            engine, text = self._recognize_audio(audio)
+            if text and is_order(text):
+                return engine, text
+            if far <= self.SURELY_AN_EXIT and (not text or self._exits.nearest(text)[0] <= 2 * self.MAYBE_AN_EXIT):
+                return 'local', exit_phrase
+        rules, literal = self.dictation_replacements or [], getattr(self, 'literal_word', None) or 'literal'
+        marked = None
+        if result is not None and not local_dictation.says_the_signs(heard, rules, literal):
+            try:
+                with self._one_natural:
+                    marked = natural.mark(result, data, self._last_heard())
+            except Exception as exc:
+                print("Dictado local: sin puntuación:", type(exc).__name__, exc)
+            if marked is not None:
+                heard = marked.text + (marked.end if marked.end in ("?", "!") else "")
+        text = local_dictation.as_dictated(heard, rules, self.language, literal)
+        text, unknown = spelling.corrected(text, self.language)
+        if unknown:     # casi siempre un nombre extranjero: "Vinafzepp". De Google se toma solo esa palabra
+            engine, other = self._recognize_audio(audio) if time.time() >= self._google_down_until else ('', '')
+            text = spelling.patched(text, unknown, other) if engine == 'google' and other else text
+        if marked is not None and local_dictation.says_the_signs(text, rules, literal):
+            # se oyó "ponto de ixclamação" y ya está corregido: el signo lo dijo la persona, y manda
+            marked, text = None, local_dictation.as_dictated(text, rules, self.language, literal)
+        if marked is not None:
+            self._punctuated = {**dict(list(self._punctuated.items())[-5:]), text: marked}
+        return 'local', text
+
+    def _may_go_on(self, result):
+        """¿Lo dicho puede ser el comienzo de otra orden? "Apagar"... "palavra"; "vinte"... "e três"; "clicar em salvar"... "como"."""
+        local, text = self._local, (self._strip_command_prefix(result[1]) if result else '') or ''
+        if local is None:
+            return True
+        text = text.strip(" .,;:!?¡¿…")
+        number = number_from_words(text) or 0
+        return (number >= 20 and number % 10 == 0) or local.vocabulary.may_go_on(text) or (
+            self._get_recognized_command(text) in self._TAKES_NAME)
 
     def _phrase_is_complete(self, result):
         """¿Lo reconocido ya es un comando entero (o un número, con números en pantalla)? Entonces no se espera más."""
@@ -1680,7 +1920,7 @@ class VoiceControlAssistant:
         first = not self._google_down_until
         self._google_down_until = time.time() + self.GOOGLE_RETRY_SECONDS
         if first:
-            self.notify("Sin conexión con Google: " + ("se usa el reconocimiento local (Vosk)" if vosk_ready
+            self.notify("Sin conexión con Google: " + ("sigue el reconocimiento de este equipo" if self._local or self._writer else "se usa el reconocimiento local (Vosk)" if vosk_ready
                                                        else "no se puede reconocer la voz"))
 
     _spelling_from_dictation = False
@@ -1765,21 +2005,127 @@ class VoiceControlAssistant:
         self._handle_generic_mouse_commands(normalized)
 
     def _obey_dictating(self, text, stripped, normalized):
-        for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+        marked = self._punctuated.pop(text, None)
+        order = self._order_while_dictating(text)
+        if order:
+            key, match, phrase = order
+            if key in ('dictation_off', 'deactivate'):
+                self._close_the_text()
             if key == 'deactivate':
-                if not re.search("dorm", phrase, re.I):
-                    continue    # "desactivar" a secas, dictando, es una palabra
                 self._command_handlers['dictation_off'](match, phrase, phrase.lower())
-            self._command_handlers[key](match, phrase, phrase.lower())
+            if key == 'edit_by_voice':
+                self._edit_by_voice(match, phrase)
+                return
+            self._words.remember(None if key in ('dictation_off', 'deactivate', 'modo_deletrear') else phrase)
+            self._words.forget()
+            done = self._command_handlers[key](match, phrase, phrase.lower())
+            if done == 'failed':
+                self._words.nothing_done()
+            if key in self._MOVES_THE_CURSOR and done != 'failed':
+                self._cursor_moved()
             return
         leave = self._leaves_dictation(stripped)
-        self._dictate_text(stripped if leave is None else stripped[:leave])
+        if marked is not None and leave is not None:
+            marked.end = ""     # lo que sonó al final fue la orden de salir
+        self._marked = marked
+        self._dictate_text(stripped if leave is None else re.sub(r",\s*$", "", stripped[:leave]))
         if leave is not None:
             self._command_handlers['dictation_off'](None, stripped, normalized)
 
-    # se dicen dictando; cualquier otra cosa se escribe
-    _WHILE_DICTATING = ('dictation_off', 'correct_last', 'correct_word', 'modo_deletrear',
-                        'hide_help', 'help', 'deactivate')
+    # Se dicen dictando; cualquier otra cosa se escribe. Las primeras valen también si solo suenan casi igual (ver _write_down)
+    _ALSO_BY_SOUND = ('dictation_off', 'correct_last', 'correct_word', 'borrarpalabra', 'borrarlinea', 'modo_deletrear',
+                      'hide_help', 'help', 'deactivate')
+    _WHILE_DICTATING = _ALSO_BY_SOUND + ('home', 'end', 'first_page', 'last_page', 'borrar_varios', 'seleccionar_palabra', 'dictation_on')
+    _MOVES_THE_CURSOR = ('borrarpalabra', 'borrarlinea', 'borrar_varios', 'seleccionar_palabra', 'home', 'end', 'first_page', 'last_page')
+
+    def _order_while_dictating(self, text):
+        """(clave, match, frase) si lo dicho, entero, es una de esas órdenes; None si hay que escribirlo."""
+        said = self._strip_command_prefix(text)
+        order = voice_editing.answer(said, self.language, self._words.marks)
+        if order:
+            return 'edit_by_voice', order, said
+        for key, match, phrase in self._whole_commands(text, self._WHILE_DICTATING):
+            if key == 'deactivate' and not re.search("dorm", phrase, re.I):
+                continue    # "desactivar" a secas, dictando, es una palabra
+            if key == 'dictation_on' and not re.match(r"m[oó]d", phrase, re.I):
+                continue    # "ditado" a secas se escribe; "modo ditado", de quien no sabe si ya está, no
+            if key in ('first_page', 'last_page') and not re.match(r"ir\s", phrase, re.I):
+                continue    # "primera página" se escribe; "ir al principio" lleva allí
+            return key, match, phrase
+        order = voice_editing.understand(said, self.language)
+        return ('edit_by_voice', order, said) if order else None
+
+    # --- Corregir lo escrito diciendo la palabra (voice_editing.py) ---
+    def _edit_by_voice(self, order, phrase):
+        """Hace la orden; si no se pudo, el panel dice por qué y "era texto" escribe la frase."""
+        words = self._words
+        if order.kind == 'was_text':
+            said = words.do(order)
+            if said == 'failed':
+                self._outcome = 'failed'
+                return
+            self._cursor_moved()
+            self._write_after_all(said)
+            return
+        words.remember(phrase)
+        self._end_selection()
+        try:
+            done = self._EDITS[order.kind](self, order) if order.kind in self._EDITS else words.do(order)
+            if done == 'keys':
+                done = self._select_with_keys(order.target)
+                if done != 'failed':
+                    words.marked_with_keys()
+        except Exception as exc:
+            print("Error al corregir por voz:", exc)
+            traceback.print_exc()
+            done = 'failed'
+        if done is None:
+            self._write_after_all(phrase)
+        elif done == 'failed':
+            words.nothing_done()
+            self.notify('No se pudo hacer esa corrección', failed='failed')     # el panel dice por qué
+            self._outcome = 'failed'
+        elif order.kind not in ('where', 'accept'):
+            self._cursor_moved()
+
+    def _press_while_dictating(self, order):
+        """Una tecla o un atajo de siempre, las veces que se diga."""
+        self._words.forget()
+        for _ in range(order.count):
+            if self._command_handlers[order.target](None, order.target, order.target) == 'failed':
+                return 'failed'
+        return True
+
+    def _delete_while_dictating(self, order):
+        self._words.forget()
+        return self._delete_text(order.unit, order.count, order.ahead)
+
+    _EDITS = {'key': _press_while_dictating, 'unit': _delete_while_dictating, 'format': lambda self, order: self._send_shortcut(order.target)}
+
+    def _select_with_keys(self, what):
+        """Donde no se puede leer el texto."""
+        if what == 'all':
+            return self._send_shortcut('seleccionar_todo')
+        if what == 'word':
+            pyautogui.hotkey('ctrl', 'shift', 'left')
+            return True
+        if what == 'line':
+            return self._handle_seleccionar_linea(None, '', '') or 'failed'
+        self.notify("Aquí no puedo saber dónde acaba el párrafo: no seleccioné nada")
+        return 'failed'
+
+    def _write_after_all(self, phrase):
+        """Parecía una orden y era texto."""
+        if self._writer is not None:
+            phrase = local_dictation.as_dictated(phrase, self.dictation_replacements or [], self.language, getattr(self, 'literal_word', None) or 'literal')
+            phrase = spelling.corrected(phrase, self.language)[0]
+        self._dictate_text(phrase)
+
+    def _sign_called(self, name):
+        """El signo que se escribe diciendo eso: "vírgula" -> ","; "" si no es ninguno."""
+        pieces = dictation.compose(name, self.dictation_replacements or [], "a", getattr(self, 'literal_word', None) or 'literal')
+        sign = "".join(pieces).strip()
+        return sign if sign and not re.search(r"[\w\s]", sign) and dictation.INTRO not in pieces else ""
 
     def _leaves_dictation(self, phrase):
         """"...y nada más, salir del dictado": dónde empieza la orden de salir, si la frase TERMINA en ella."""
@@ -1835,15 +2181,75 @@ class VoiceControlAssistant:
             text = self._dictated[1]
         return text
 
-    def _dictate_text(self, phrase):
-        """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba)."""
-        if not (phrase or '').strip():
+    _NO_SIGN_YET = re.compile(r"[^\W_]\Z|[%º\"'’”)]\Z")
+
+    def _follows_the_last(self, before):
+        """¿Lo que hay justo antes del cursor es lo último que se dictó?"""
+        if before is None or not self._last_heard():
+            return False
+        if not self._heard_just_now():      # se fue a corregir otra cosa y ha vuelto
+            endings = (*self._set_aside[1], *(self._ending(last['text']) for last in self.last_phrases[-1:]))
+            return self._ending(before) in filter(None, endings) and self._nothing_after_cursor()
+        text, before = dictation.readable(self.last_phrases[-1]['text']), dictation.readable(before)
+        size = min(len(text), len(before), 20)
+        return size > 0 and text[-size:] == before[-size:]
+
+    def _ends_as_heard(self, before):
+        """¿Lo último que hay escrito, a la vista, es un "?" o un "!" que se puso por cómo se dijo?"""
+        end = self._heard_just_now().end if self._heard_just_now() and self._follows_the_last(before) else ""
+        return end in ("?", "!") and before.endswith(end) and (self._read_before_cursor() or "").endswith(end)
+
+    def _final_stop(self, before):
+        """El punto final, si toca: solo en un texto que ya tiene más de una oración. Una búsqueda o un nombre no lo llevan."""
+        if not self._follows_the_last(before) or self._last_heard().end != ".":
+            return ""
+        paragraph = dictation.readable(before).rpartition("\n")[2]
+        return "." if re.search(r"[.?!]\s+\S", paragraph) and self._NO_SIGN_YET.search(paragraph) else ""
+
+    def _close_the_text(self):
+        """Al salir del dictado, el punto de la última oración, que se queda esperando a la siguiente."""
+        if not self._last_heard():
             return
         place = self._place()
         before = self._text_before_cursor(place)
+        stop = self._final_stop(before)
+        if stop and self._paste_text(stop, settle=0.12):
+            if self.last_phrases:
+                self.last_phrases[-1]['text'] += stop
+            self._dictated = (place, (before + stop)[-self.BEFORE_CURSOR:])
+
+    _marked = None          # lo que se oyó de la puntuación de la frase que se va a escribir
+
+    def _dictate_text(self, phrase):
+        """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba). El signo que la separa de
+        la frase anterior se escribe ahora, delante."""
+        marked, self._marked = self._marked, None
+        if not (phrase or '').strip():
+            return
+        if self._words.before_writing():        # va encima de lo marcado: es un trozo de una oración, no una frase nueva
+            if marked is not None and marked.end in ("?", "!") and phrase.endswith(marked.end):
+                phrase = phrase[:-1]
+            marked = None
+        place = self._place()
+        before = self._text_before_cursor(place)
         literal = getattr(self, 'literal_word', 'literal') or 'literal'
-        pieces = dictation.compose(phrase, self.dictation_replacements or [], before, literal)
+        rules, joint, wrong = self.dictation_replacements or [], "", False
+        if marked is not None and marked.joint is not None and marked.previous is self._last_heard() and self._follows_the_last(before):
+            # lo que sigue desmiente la pregunta: "¿vienes?" (pausa) "mañana a cenar". Solo si se ve que está ahí
+            wrong = marked.joint != marked.previous.end and self._ends_as_heard(before)
+            before = before[:-1] if wrong else before
+            joint = marked.joint if self._NO_SIGN_YET.search(before) else ""
+        elif marked is None and self._ends_as_heard(before) and dictation.compose(phrase, rules, before, literal)[0][0] in ".,;:?!":
+            wrong, before = True, before[:-1]       # "ponto final" tras un "?" que se puso solo: vale lo que se dice
+        pieces = dictation.compose(phrase, rules, before + joint if joint else before, literal)
+        if pieces[:1] == [dictation.INTRO] and not joint:
+            joint = self._final_stop(before)
+        if joint:
+            pieces[:1] = [joint, dictation.INTRO] if pieces[0] == dictation.INTRO else [joint + pieces[0]]
         self._end_selection()
+        if wrong:
+            pyautogui.press('backspace')
+            self.last_phrases[-1]['text'] = self.last_phrases[-1]['text'][:-1]
         for piece in pieces:
             if piece == dictation.INTRO:
                 pyautogui.press('enter')
@@ -1852,7 +2258,10 @@ class VoiceControlAssistant:
                 return
         written = "".join("\n" if piece == dictation.INTRO else piece for piece in pieces)
         self._dictated = (place, ((before or "") + written)[-self.BEFORE_CURSOR:])
-        self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before})
+        self.last_phrases.append({'text': written, 'hwnd': place[0], 'before': before, 'heard': marked})
+        if marked is not None:
+            self._set_aside = None
+            marked.previous = None      # ya no hace falta, y con ella vendrían todas las de antes
         self.notify("Dictado escrito", toast=False)
         if before == "" and written.strip() and place not in self._blind and self._read_before_cursor() == "":
             self._blind.add(place)   # se acaba de escribir ahí y sigue diciendo que está vacío
@@ -1998,6 +2407,15 @@ class VoiceControlAssistant:
             print('Error al abrir ventana de corrección:', e)
             traceback.print_exc()
             self.notify('No se pudo abrir la ventana de corrección')
+
+    def _handle_correct_last(self, match, text, normalized):
+        """"Riscar isso", o "riscar isso três vezes": las que haya, si se piden más."""
+        said = match.groupdict().get('count') if match else None
+        count = number_from_words(said) or 1 if said else 1
+        for _ in range(max(1, min(count, len(self.last_phrases)))):
+            if not self._delete_last_phrase():
+                break
+        return True
 
     def _delete_last_phrase(self):
         if not self.last_phrases:
@@ -3215,6 +3633,7 @@ class VoiceControlAssistant:
         if done is None:
             self.notify("Aquí no puedo saber dónde acaba el párrafo: no borré nada")
             return 'failed'
+        self._dictated = None   # lo que se recordaba haber dictado ya no es lo que hay
         self.notify("Borrado" if done else "No había nada que borrar", toast=False)
         return True
 
@@ -3275,6 +3694,8 @@ class VoiceControlAssistant:
             return False
 
     def _handle_seleccionar_palabra(self, match, text, normalized):
+        if self.dictation_mode:
+            return self._select_dictated_word()
         try:
             pyautogui.hotkey("ctrl", "left")
             time.sleep(0.03)
@@ -3284,6 +3705,17 @@ class VoiceControlAssistant:
         except Exception as exc:
             print('Error al seleccionar palabra:', exc)
             return False
+
+    def _select_dictated_word(self):
+        """La última palabra: lo que se dicte después la sustituye."""
+        self._end_selection()
+        done = self._words.do(voice_editing.Order('region', 'word'))
+        if done == 'failed':
+            self._outcome = 'failed'
+        elif done == 'keys':
+            self._select_with_keys('word')
+            self._words.marked_with_keys()
+        return done
 
     def _handle_seleccionar_linea(self, match, text, normalized):
         try:
