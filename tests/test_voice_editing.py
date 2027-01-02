@@ -14,6 +14,8 @@ from unittest import mock
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+import edit_card  # noqa: E402
+import status_panel  # noqa: E402
 import voice_editing as ve  # noqa: E402
 import xulia2  # noqa: E402
 from natural_punctuation import Heard  # noqa: E402
@@ -41,6 +43,12 @@ class Page:
         return self.text[self.start:self.end]
 
     select_line = select_paragraph = _until_break
+
+    def chosen(self, most):
+        return self.text[self.start:self.end][:most if most >= 0 else None]
+
+    def spot(self):
+        return (self.start, 0, self.end - self.start, 10)
 
     def put_cursor(self, text, place):
         return self.select(text, place, place)
@@ -77,7 +85,7 @@ def dictating(text, language="pt-BR", cursor=None, suggestions=()):
     with contextlib.redirect_stdout(io.StringIO()):
         who.dictation_replacements = who._load_replacements_from_file(os.path.join(ROOT, "patterns.pt-BR.txt" if language == "pt-BR" else "patterns.txt"))
     who._words = ve.WordEditor(page.press, page.write, page.undo, lambda: who.window, lambda: language, lambda word: list(suggestions),
-                               who._sign_called, field=lambda: page, docs=lambda: False)
+                               who._sign_called, field=lambda: page, docs=lambda: False, glance=lambda: page)
     who._place, who.last_phrases = lambda: (None, "Documento"), []
     who._read_before_cursor = lambda: page.text[:page.start][-300:]
     who._paste_text = lambda text, settle=0: page.write(text) or True
@@ -256,7 +264,9 @@ class HowItEnds(unittest.TestCase):
         who = dictating("fui ao mercadu ontem")
         say(who, "apagar mercado")
         self.assertEqual(who.page.shown, "fui ao [mercadu] ontem")
-        self.assertIn("mercadu", who._words.lines[0])
+        card = who._words.card
+        self.assertEqual((card.title, card.word, card.actions), ("APAGAR ESTA?", "mercadu", (("excluir palavra", "apaga"), ("cancelar", "não apaga nada"))))
+        self.assertIn("mercado", card.body)
         say(who, "excluir palavra")
         self.assertEqual(who.page.text, "fui ao ontem")
 
@@ -285,9 +295,22 @@ class HowItEnds(unittest.TestCase):
     def test_suggestions(self):
         who = dictating("Eu vi a Caza dele", suggestions=["casa", "Caza", "caça"])
         say(who, "selecionar caza")
-        self.assertIn("número 1: casa", who._words.lines[1])
+        self.assertEqual(who._words.card.options, ((1, "casa"), (2, "caça")))
         say(who, "número um")
         self.assertEqual(who.page.shown, "Eu vi a Casa| dele")
+        who = dictating("A casa esta pronta", suggestions=["esta", "está"])
+        say(who, "selecionar esta", "número um")
+        self.assertEqual(who.page.shown, "A casa está| pronta")
+
+    def test_what_sounds_the_same(self):
+        """El corrector no dice nada de una palabra que existe, y es el error más común al dictar."""
+        who = dictating("")
+        known = {"está", "esta", "sessão", "seção", "cessão", "mas", "mais", "porque", "por", "quê", "mal", "mau", "concerto", "conserto", "viu", "casa"}
+        with mock.patch.object(xulia2.spelling, "exists", lambda word, language: all(part in known for part in word.lower().split())), \
+                mock.patch.object(xulia2.spelling, "_checker", lambda language: object()), \
+                mock.patch.object(xulia2.spelling, "suggestions", lambda word, language: ["viu"]):
+            for word, others in (("esta", {"está"}), ("Está", {"esta"}), ("sessão", {"seção", "cessão"}), ("mas", {"mais"}), ("mau", {"mal"}), ("concerto", {"conserto"}), ("casa", set()), ("vio", {"viu"})):
+                self.assertEqual(set(who._instead_of(word)), others, word)
 
     def test_it_was_text(self):
         self.check(
@@ -306,7 +329,7 @@ class HowItEnds(unittest.TestCase):
                 who = dictating("casa")
                 say(who, phrase)
                 self.assertEqual((who.page.shown, who._outcome), ("casa|", "failed"))
-                self.assertTrue(who._words.lines)
+                self.assertTrue(who._words.card.title and who._words.card.body)
         self.check(("pt-BR", "Quero", ["selecionar palavra certa"], "Quero selecionar palavra certa|"))
 
     def test_afterwards_nothing_is_deleted_by_letters(self):
@@ -369,11 +392,11 @@ class WhileItIsMarked(unittest.TestCase):
         for change in (leave, wait, lambda who: say(who, "apagar linha"), lambda who: say(who, "sair do ditado")):
             who = dictating("uma casa")
             say(who, "selecionar casa")
-            self.assertTrue(who._words.lines)
+            self.assertEqual(who._words.card.title, "CORREÇÃO")
             change(who)
-            self.assertFalse(change is leave and who._words.lines)
+            self.assertIsNone(None if change is not leave else who._words.card)
             self.assertIsNone(who._words.marks)
-            self.assertFalse(who._words.lines)
+            self.assertNotEqual(who._words.card and who._words.card.title, "CORREÇÃO")
 
     def test_what_changed_meanwhile_is_not_deleted(self):
         who = dictating("uma casa azul")
@@ -385,9 +408,17 @@ class WhileItIsMarked(unittest.TestCase):
     def test_the_panel_numbers_them(self):
         who = dictating("casa um\ncasa dois")
         say(who, "selecionar casa")
-        lines = who._words.lines
-        self.assertIn("2", lines[0])
-        self.assertEqual([line.strip() for line in lines[1:3]], ["1   «casa» um", "► 2   «casa» dois"])
+        card = who._words.card
+        self.assertEqual((card.word, card.count, card.places, card.current), ("casa", "2 de 2", ((1, "«casa» um"), (2, "«casa» dois")), 1))
+        say(who, "anterior")
+        self.assertEqual((who._words.card.count, who._words.card.current), ("1 de 2", 0))
+        who = dictating(" ".join(f"casa {i}" for i in range(18)))
+        say(who, "selecionar casa", "ocorrência quinze")
+        card = who._words.card
+        self.assertEqual((card.count, len(card.places), card.places[card.current][0]), ("15 de 18", ve.SHOWN, 15))
+        say(who, "ocorrência vinte")
+        self.assertIn("18", who._words.card.body)
+        self.assertEqual(who._words.card.places[who._words.card.current][0], 15)
 
     def test_where_nothing_can_be_read(self):
         who = dictating("uma casa")
@@ -401,13 +432,13 @@ class WhileItIsMarked(unittest.TestCase):
     def test_what_was_marked_with_keys_is_not_written_over(self):
         """"Selecionar tudo" y "cancelar": escribir "cancelar" encima borraría el texto entero."""
         for docs in (True, False):
-            for phrase, text in (("cancelar", "uma casa"), ("pronto", "uma casa"), ("próxima", "uma casa"), ("trocar caixa", "uma casa"), ("excluir seleção", ""), ("um carro", "Um carro")):
+            for phrase, text in (("cancelar", "uma casa"), ("pronto", "uma casa"), ("próxima", "uma casa"), ("trocar caixa", "uma casa"), ("excluir seleção", ""), ("um carro", "uma casa" if docs else "Um carro")):
                 with self.subTest(phrase=phrase, docs=docs):
                     who = dictating("uma casa")
                     who._words._docs = lambda: docs
                     who.hotkey = lambda *keys: who.page.select(who.page.text, 0, len(who.page.text))
                     say(who, "selecionar tudo")
-                    self.assertTrue(who._words.lines)
+                    self.assertEqual(who._words.card.title, "TEXTO INTEIRO MARCADO")
                     say(who, phrase)
                     self.assertEqual(who.page.text, text)
                     if phrase in ("cancelar", "pronto"):
@@ -415,11 +446,156 @@ class WhileItIsMarked(unittest.TestCase):
                         say(who, "azul")
                         self.assertEqual(who.page.text, "uma casa azul")
 
+    def test_a_sign_goes_after_the_marked_word(self):
+        for text, phrases, shown in (
+                ("pão leite e ovos", ["selecionar leite", "vírgula"], "pão leite,| e ovos"), ("fui lá, ontem", ["selecionar lá", "ponto final"], "fui lá.| ontem"),
+                ("fui lá", ["selecionar lá", "ponto de interrogação"], "fui lá?|"), ("pão, leite", ["selecionar vírgula", "ponto final"], "pão.| leite"),
+                ("pão leite e ovos", ["selecionar leite", "vinho vírgula"], "pão vinho,| e ovos"), ("la casa es", ["seleccionar casa", "coma"], "la casa,| es")):
+            with self.subTest(phrases=phrases):
+                who = dictating(text, "es-ES" if "coma" in phrases else "pt-BR")
+                say(who, *phrases)
+                self.assertEqual(who.page.shown, shown)
+
     def test_every_key_exists(self):
         for language, name in (("pt-BR", "pt"), ("es-ES", "es")):
             handlers = assistant(language)._command_handlers
             for _, command in ve._SAID[name]["keys"] + ve._SAID[name]["only_times"]:
                 self.assertTrue(command in handlers or command.removesuffix("_ahead") in ("words", "lines"), command)
+
+
+class ALotIsMarked(unittest.TestCase):
+    """Escribir encima de un texto entero es casi siempre un error: primero se pregunta, y quien sigue dictando no pierde nada."""
+    LONG = "Era uma vez uma casa. " * 12
+
+    def marked(self, language="pt-BR", text=LONG, docs=False):
+        who = dictating(text, language)
+        who._words._docs = lambda: docs
+        who.hotkey = lambda *keys: who.page.select(who.page.text, 0, len(who.page.text))
+        return who
+
+    def test_it_asks_first(self):
+        for docs in (False, True):
+            who = self.marked(docs=docs)
+            say(who, "selecionar tudo", "bom dia")
+            self.assertEqual((who.page.text, who._outcome, who._words.card.title), (self.LONG, "failed", "NÃO ESCREVI"))
+            self.assertIn("bom dia", who._words.card.body)
+            self.assertEqual(str(len(self.LONG)) in who._words.card.body, not docs)
+            self.assertEqual([said for said, _ in who._words.card.actions], ["confirmar", "cancelar"])
+
+    def test_how_it_goes_on(self):
+        for phrases, text in ((["bom dia", "confirmar"], "Bom dia"), (["bom dia", "sim"], "Bom dia"), (["bom dia", "bom dia"], "Bom dia"),
+                              (["bom dia", "cancelar"], self.LONG), (["bom dia", "pronto"], self.LONG), (["bom dia", "era texto"], self.LONG + "Bom dia"), (["era texto"], self.LONG + "Selecionar tudo"),
+                              (["bom dia", "cancelar", "fim"], self.LONG + "Fim"), (["bom dia", "como vai"], self.LONG + "Bom dia como vai"),
+                              (["excluir seleção"], ""), (["bom dia", "excluir seleção"], "")):
+            for docs in (False, True):
+                with self.subTest(phrases=phrases, docs=docs):
+                    who = self.marked(docs=docs)
+                    say(who, "selecionar tudo", *phrases)
+                    self.assertEqual(who.page.text, text)
+        who = self.marked("es-ES")
+        say(who, "seleccionar todo", "buenos días", "confirmar")
+        self.assertEqual(who.page.text, "Buenos días")
+
+    def test_marked_in_any_other_way(self):
+        """Con el ratón, con Mayúsculas o antes de empezar a dictar."""
+        who = self.marked()
+        who.page.select(self.LONG, 0, len(self.LONG))
+        say(who, "bom dia")
+        self.assertEqual((who.page.text, who._words.card.title), (self.LONG, "NÃO ESCREVI"))
+        say(who, "como vai")
+        self.assertEqual(who.page.text, self.LONG + "Bom dia como vai")
+        for before, text in ((["selecionar tudo"], "casa"), (["selecionar tudo", "copiar"], "casa"), (["selecionar tudo", "seta direita"], "casa bom dia")):
+            with self.subTest(before=before):
+                who = self.marked(text="casa", docs=True)
+                who.dictation_mode = False
+                with mock.patch.object(xulia2.everyday, "foreground_program", lambda: "chrome.exe"):
+                    say(who, *before, "modo ditado")
+                who.page.put_cursor("casa", 4) if "seta direita" in before else None
+                self.assertTrue(who.dictation_mode)
+                say(who, "bom dia")
+                self.assertEqual(who.page.text, text)
+
+    def test_a_few_words_are_written_over(self):
+        who = dictating("uma casa azul e grande")
+        who.page.select(who.page.text, 4, 13)
+        say(who, "rua")
+        self.assertEqual(who.page.shown, "uma rua| e grande")
+
+    def test_a_deleted_line_shows_how_to_come_back(self):
+        for phrase in ("apagar linha", "apagar parágrafo", "apagar duas linhas", "apagar três palavras"):
+            with self.subTest(phrase):
+                who = dictating("uma casa")
+                say(who, phrase)
+                self.assertEqual((who._words.card.title, who._words.card.body), ("ENTENDI COMO COMANDO", f"“{phrase}”"))
+                self.assertEqual([said for said, _ in who._words.card.actions], ["desfazer", "era texto"])
+
+
+class TheCard(unittest.TestCase):
+    def test_every_phrase_it_teaches_is_an_order(self):
+        for language, text, phrase, letter in (("pt-BR", "uma casa e outra casa", "selecionar casa", "dois"), ("es-ES", "una casa y otra casa", "seleccionar casa", "dos")):
+            texts = ve._TEXTS["pt" if language == "pt-BR" else "es"]
+            for name, action in ((name, value) for name, value in texts.items() if isinstance(value, tuple)):
+                if name in ("say", "new", "new_big"):       # "di la palabra correcta": no es una frase que se diga tal cual
+                    continue
+                for said in action[0].split(" · "):
+                    with self.subTest(said):
+                        who = dictating(text, language)
+                        say(who, phrase)
+                        who._words.marks.held = "x" if name == "confirm" else None
+                        self.assertIsNotNone(who._order_while_dictating(said.replace(" N", " " + letter)), said)
+
+    def test_both_languages_say_the_same(self):
+        self.assertEqual(ve._TEXTS["pt"].keys(), ve._TEXTS["es"].keys())
+        for name, text in ve._TEXTS["pt"].items():
+            self.assertEqual(str(text).count("{"), str(ve._TEXTS["es"][name]).count("{"), name)
+
+    def drawn(self, card, *args):
+        """(imagen, textos que se dibujaron)"""
+        written, text = [], edit_card.ImageDraw.ImageDraw.text
+        with mock.patch.object(edit_card.ImageDraw.ImageDraw, "text", lambda d, place, what, *rest, **more: written.append((place, what, d.im.size)) or text(d, place, what, *rest, **more)):
+            return edit_card.draw(card, *args), written
+
+    def test_everything_fits(self):
+        long = "uma frase comprida que fala da «casa» de alguém…"
+        card = edit_card.Card("CORREÇÃO", "sessão", "2 de 8", "Só aparece 8 vezes", ((1, "seção"), (2, "cessão")), tuple((i, long) for i in range(1, 9)), 1,
+                              ("TROCAR POR", "ONDE APARECE"), (("excluir palavra", "apaga"), ("trocar caixa", "maiúsculas"), ("cancelar", "volta como estava")))
+        for most, scale in ((900, 1.0), (500, 1.0), (1400, 1.5)):
+            image, written = self.drawn(card, most, scale)
+            self.assertLessEqual(image.width, most * scale)
+            said = " ".join(what for _, what, _ in written)
+            for text in ("seção", "cessão", "2 de 8", "sessão", "Só aparece 8 vezes", "excluir palavra", " volta como estava", "8"):
+                self.assertIn(text, said)
+            for (x, y), what, (width, height) in written:
+                self.assertTrue(0 < x < width and 0 < y < height - 8, what)
+
+    def test_a_notice_goes_on_in_another_line(self):
+        body = "Ouvi “bom dia”. Há 1240 letras marcadas, e escrever agora apagaria tudo isso que está aí."
+        image, written = self.drawn(edit_card.Card("NÃO ESCREVI", body=body, actions=(("confirmar", "escreve"),)), 460)
+        self.assertEqual(" ".join(what for _, what, _ in written[1:-2]), body)
+        self.assertGreater(len(written[1:-2]), 1)
+
+    def test_it_does_not_cover_the_word(self):
+        area, size = (0, 0, 1920, 1040), (600, 240)
+        for spot in (None, (900, 100, 60, 20), (100, 700, 60, 20), (100, 1000, 60, 20), (590, 790, 60, 20)):
+            x, y = status_panel.card_place(size, spot, 14, 1040, area, 8)
+            self.assertTrue(0 <= x <= 1920 - 600 and 0 <= y <= 1040 - 240)
+            if spot:
+                self.assertFalse(x < spot[0] + spot[2] and spot[0] < x + 600 and y < spot[1] + spot[3] and spot[1] < y + 240, spot)
+        self.assertEqual(status_panel.card_place(size, None, 14, 1040, area, 8), (14, 792))
+        x, y = status_panel.card_place(size, (100, 150, 60, 20), 14, 300, (0, 0, 1920, 300), 8)
+        self.assertGreater(x, 160)
+
+    def test_the_panel_shows_it_only_while_dictating(self):
+        who = dictating("uma casa")
+        who.active, who._scroller, who.grid = True, mock.Mock(direction=None), mock.Mock(visible=False)
+        say(who, "selecionar casa")
+        state = who._panel_state()
+        self.assertEqual(state.card.word, "casa")
+        key = state.key(0)
+        say(who, "trocar caixa")
+        self.assertNotEqual(who._panel_state().key(0), key)
+        who.dictation_mode = False
+        self.assertIsNone(who._panel_state().card)
 
 
 if __name__ == "__main__":
