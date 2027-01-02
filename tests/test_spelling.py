@@ -9,7 +9,8 @@ sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 import spelling  # noqa: E402
 
-WORDS = set("aliais também saiu errado você viu a mensagem no whatsapp está cheia partiu e casa na de".split())
+WORDS = set("hiper ligações blog interligações do cep e rg para o cadastro imagens outras em busca motor que rastreou os saia cedo bom dia esteja preciso seu tv kg "
+            "aliais também saiu errado você viu a mensagem no whatsapp está cheia partiu e casa na de".split())
 
 
 class Corrected(unittest.TestCase):
@@ -45,7 +46,53 @@ class Patched(unittest.TestCase):
                 ("no Google Doctor ve.", ["Doctor"], "no Google Drive", "no Google Drive."),
                 ("mandei pelo Vinafzepp", ["Vinafzepp"], "nada que ver com isso aqui", "mandei pelo Vinafzepp"),
                 ("mandei pelo Vinafzepp", ["Vinafzepp"], "mandei pelo", "mandei pelo Vinafzepp")):
-            self.assertEqual(spelling.patched(mine, unknown, other), result)
+            self.assertEqual(spelling.patched(mine, unknown, other, "pt-BR"), result)
+
+
+    def setUp(self):
+        patch = mock.patch.object(spelling, "exists", lambda word, language: word.lower() in WORDS)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_if_the_other_does_not_know_it_either_it_stays(self):
+        for mine, unknown, other, result in (
+                ("o motor de busca de blogs Etnoratt rastreou", ["Etnoratt"], "busca de blog esteja noraci rastreou", "o motor de busca de blogs Etnoratt rastreou"),
+                ("imagens e hiperligações para outras", ["hiperligações"], "imagens e hiper ligações para outras", "imagens e hiperligações para outras"),
+                ("o motor Piralebes rastreou", ["Piralebes"], "motor Pira Lebes rastreou", "o motor Pira Lebes rastreou")):
+            self.assertEqual(spelling.patched(mine, unknown, other, "pt-BR"), result)
+
+    def test_a_piece_is_looked_for_where_the_word_is(self):
+        """El primer "de" de la frase no es el del trozo."""
+        self.assertEqual(spelling.patched("de manhã ela sempre saía cedo pelo Agatel de", ["Agatel"], "pelo html de", "pt-BR"), "de manhã ela sempre saía cedo pelo html de")
+
+    def test_a_word_that_exists_only_gives_way_to_an_acronym(self):
+        mine = "preciso do seu Cep e do RG para o cadastro"
+        for other, result in (("do seu CPF e do RG", mine.replace("Cep", "CPF")), ("do seu cpf e do RG", mine.replace("Cep", "cpf")), ("do seu tempo e do RG", mine)):
+            self.assertEqual(spelling.patched(mine, [], other, "pt-BR", ["Cep"]), result)
+        self.assertEqual(spelling.patched(mine, [], "do seu CPF e do RG", "pt-BR"), mine)
+
+
+class Acronyms(unittest.TestCase):
+    """El modelo del equipo no conoce las siglas dichas letra a letra."""
+
+    def setUp(self):
+        for name, value in (("exists", lambda word, language: word.lower() in WORDS), ("suggestions", lambda word, language: {"ibge": ["ibagé", "IBGE"]}.get(word.lower(), ["outra"]))):
+            patch = mock.patch.object(spelling, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_what_is_worth_asking(self):
+        for text, words in (("preciso do seu Cep e do RG", ["Cep"]), ("ele saiu pelo N cedo", ["N"]), ("o Gp do rg", ["Gp"]), ("em html", ["html"]),
+                            ("São Paulo e o Rio, Que dia. Não, Um bom dia Ana", []), ("a TV, o RG, o CPF e a CNN", []), ("kkk, hmm, psst, rs, dr Silva, 5 kg, 60 hz", [])):
+            self.assertEqual(spelling.doubtful(text, [], "pt-BR"), words, text)
+
+    def test_in_capitals(self):
+        for heard, written in (("em html, e cpf.", "em HTML, e CPF."), ("do ibge", "do IBGE"), ("o Gp", "o GP"), ("kkk, hmm, 60 hz, dr Silva, tv, seu kg", "kkk, hmm, 60 hz, dr Silva, tv, seu kg"),
+                               ("a Xeia em zorba", "a Xeia em zorba")):
+            self.assertEqual(spelling.with_acronyms(heard, "pt-BR"), written)
+
+    def test_a_prefix_and_a_word_is_a_word(self):
+        self.assertEqual(spelling.corrected("hiperligações, um microblog, minissaia, superxeia e Vinafzepp", "pt-BR")[1], ["superxeia", "Vinafzepp"])
 
 
 class WindowsChecker(unittest.TestCase):

@@ -16,6 +16,7 @@ import numpy  # noqa: E402
 import speech_recognition as sr  # noqa: E402
 
 import natural_punctuation  # noqa: E402
+import spelling  # noqa: E402
 import xulia2  # noqa: E402
 from local_commands import OpenModel  # noqa: E402
 from natural_punctuation import RATE, Heard, NaturalPunctuation, TextModel, words_of  # noqa: E402
@@ -415,6 +416,44 @@ class Asked(unittest.TestCase):
             for thread in threads:
                 thread.join(5)
         self.assertEqual(len(self.folders), 1)
+
+    LONG = "Ana", "fez", "esse", "site", "Agatel", "para", "mostrar", "como", "fica", "bem", "melhor", "mandar", "pelo", "Vinafzepp."
+
+    def hears(self, *heard, google=lambda seconds: "", unknown=("Agatel", "Vinafzepp"), seconds=7.0):
+        """Lo escrito, y cuántos segundos de audio se mandaron cada vez."""
+        sent, self.who._writer = [], self.writer(*heard)
+
+        def ask(audio):
+            sent.append(round(len(audio.frame_data) / 2 / audio.sample_rate, 1))
+            return "google", google(sent[-1])
+        with mock.patch.object(spelling, "exists", lambda word, language: word not in (*unknown, "html")), contextlib.redirect_stdout(io.StringIO()):
+            self.who._recognize_audio = ask
+            return self.who._write_down(sr.AudioData(sound(seconds).tobytes(), RATE, 2))[1], sorted(sent)
+
+    def test_only_what_is_around_a_name_is_sent(self):
+        text, sent = self.hears(*self.LONG, google=lambda seconds: "fez esse site html para mostrar como" if seconds > 3 else "melhor mandar pelo WhatsApp")
+        self.assertEqual(text, "ana fez esse site HTML para mostrar como fica bem. Melhor mandar pelo WhatsApp")
+        self.assertEqual(sent, [2.2, 3.7])
+
+    def test_nothing_is_sent_if_every_word_exists(self):
+        self.assertEqual(self.hears(*self.LONG, unknown=())[1], [])
+
+    def test_a_short_phrase_is_sent_whole(self):
+        self.assertEqual(self.hears("Feito", "em", "Agatel.", google=lambda seconds: "feito em html", seconds=1.5), ("feito em HTML", [1.5]))
+
+    def test_it_does_not_wait_long_for_a_name(self):
+        def slow(seconds):
+            time.sleep(2)
+            return "fez esse site html para mostrar como"
+        self.who.NAMES_SECONDS, start = 0.1, time.monotonic()
+        text, _ = self.hears(*self.LONG, google=slow)
+        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertEqual(text, "ana fez esse site Agatel para mostrar como fica bem. Melhor mandar pelo Vinafzepp")
+
+    def test_without_internet_nobody_is_asked(self):
+        self.who._google_down_until = time.time() + 60
+        self.addCleanup(self.who.__dict__.pop, "_google_down_until", None)
+        self.assertEqual(self.hears(*self.LONG)[1], [])
 
     def test_without_its_model_the_signs_are_said(self):
         with mock.patch.object(natural_punctuation, "TextModel", side_effect=FileNotFoundError("vocab.txt")) as missing:
