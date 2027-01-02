@@ -35,9 +35,6 @@ class Page:
         self.start, self.end = start, end
         return True
 
-    def select_between(self, text, first, last):
-        return self.select(text, first[0] if first else self.start, last[1] if last else len(text))
-
     def _until_break(self):
         end = self.text.find("\n", self.start)
         self.start, self.end = self.text.rfind("\n", 0, self.start) + 1, end if end >= 0 else len(self.text)
@@ -102,23 +99,19 @@ def order(phrase, language="pt-BR"):
 class WhatIsAnOrder(unittest.TestCase):
     ORDERS = {
         "pt-BR": {
-            "selecionar casa": ("select", "casa"), "Selecione casa.": ("select", "casa"), "seleciona a casa": ("select", "a casa"),
+            "selecionar casa": ("select", "casa"), "Selecione casa.": ("select", "casa"), "selecionar a": ("select", "a"),
             "selecionar a palavra casa": ("select", "casa"), "selecionar tudo": ("region", "all"),
             "selecionar a linha": ("region", "line"), "selecionar parágrafo": ("region", "paragraph"), "selecionar a palavra": ("region", "word"),
             "apagar casa": ("delete", "casa"), "excluir a palavra casa": ("delete", "casa"), "delete casa": ("delete", "casa"),
-            "suprimir casa": ("delete", "casa"), "ir para depois de casa": ("go", "casa"), "cursor antes da casa": ("go", "casa"),
-            "selecionar de casa até rua": ("range", "casa"), "selecionar casa até o fim": ("range", "casa"), "selecionar entre casa e rua": ("range", "casa"),
-            "selecionar daqui até rua": ("range", ""), "selecionar até o fim": ("range", ""), "selecionar a partir de casa": ("range", "casa"),
-            "juntar": ("join", ""), "junta isso": ("join", ""), "aplicar negrito": ("format", "negrita"), "em itálico": ("format", "cursiva"),
+            "suprimir casa": ("delete", "casa"), "ir para depois de casa": ("go", "casa"), "cursor antes de casa": ("go", "casa"),
             "desfazer": ("key", "deshacer"), "seta para baixo": ("key", "cursor_down"), "campo seguinte": ("key", "siguiente_campo"),
             "seta direita três vezes": ("key", "cursor_right"), "confirmar duas vezes": ("key", "enter"), "apagar": ("key", "backspace"),
         },
         "es-ES": {
             "seleccionar casa": ("select", "casa"), "selecciona la palabra casa": ("select", "casa"), "seleccionar todo": ("region", "all"),
             "seleccionar línea": ("region", "line"), "borrar casa": ("delete", "casa"), "eliminar la palabra casa": ("delete", "casa"),
-            "ir después de casa": ("go", "casa"), "ir antes del parque": ("go", "parque"), "seleccionar desde casa hasta calle": ("range", "casa"),
-            "seleccionar entre casa y calle": ("range", "casa"), "seleccionar desde aquí hasta el final": ("range", ""),
-            "todo junto": ("join", ""), "aplicar cursiva": ("format", "cursiva"), "deshacer": ("key", "deshacer"),
+            "ir después de casa": ("go", "casa"), "ir antes de parque": ("go", "parque"),
+            "deshacer": ("key", "deshacer"),
             "flecha derecha tres veces": ("key", "cursor_right"),
         },
     }
@@ -134,9 +127,16 @@ class WhatIsAnOrder(unittest.TestCase):
         "pt-BR": ("selecionar as melhores fotos da viagem", "apagar a luz da sala toda", "apagar tudo", "apagar isso", "selecionar isso", "selecionar duas linhas",
                   "apagar tudo bem", "ele vai selecionar casa", "o apagar das luzes", "depois de amanhã", "antes de dormir", "ir para casa", "ir para depois da reunião de sexta feira",
                   "linha reta", "seta", "a seta para baixo", "três vezes", "duas vezes por semana", "selecionar", "apagar parágrafo por parágrafo", "literal selecionar casa",
-                  "até o fim", "de casa até rua", "número dois", "próxima", "pronto", "cancelar", "primeira", "ocorrência dois", "confirmar"),
+                  "até o fim", "de casa até rua", "número dois", "próxima", "pronto", "cancelar", "primeira", "ocorrência dois", "confirmar",
+                  "apagar a luz", "apagar o quadro", "apague as velas", "excluir um item", "suprimir os ruídos", "selecione o arquivo", "selecionar uma foto", "selecionar à mão",
+                  "ir depois do trabalho", "ir para antes da reunião", "selecionar de casa até rua", "selecionar casa até rua", "selecionar casa até o fim", "selecionar entre casa e rua",
+                  "selecionar daqui até rua", "selecionar daqui até o fim", "selecionar até o fim", "apagar até o fim", "selecionar a partir de casa", "selecionar desde casa",
+                  "juntar", "juntar palavras", "junta isso", "tudo junto", "sem espaço", "negrito", "aplicar negrito", "em itálico", "aplicar sublinhado"),
         "es-ES": ("seleccionar las mejores fotos del viaje", "borrar todo", "borrar eso", "después de comer", "ir a casa", "flecha", "seleccionar",
-                  "número dos", "siguiente", "listo", "cancelar", "literal seleccionar casa"),
+                  "número dos", "siguiente", "listo", "cancelar", "literal seleccionar casa",
+                  "apagar la luz", "borrar la pizarra", "borra el fuego", "seleccionar un archivo", "eliminar los ruidos", "ir después del trabajo", "ir antes de la reunión",
+                  "seleccionar desde casa hasta calle", "seleccionar casa hasta calle", "seleccionar entre casa y calle", "seleccionar desde aquí hasta el final", "borrar hasta el final",
+                  "seleccionar a partir de casa", "juntar", "todo junto", "sin espacio", "negrita", "aplicar cursiva"),
     }
 
     def test_orders(self):
@@ -164,7 +164,6 @@ class WhatIsAnOrder(unittest.TestCase):
 
     def test_the_target_keeps_its_accents(self):
         self.assertEqual(order("Selecionar São João").target, "São João")
-        self.assertEqual(order("selecionar de Itaú até Três Corações"), ve.Order("range", "Itaú", "Três Corações"))
 
 
 class WhereItIs(unittest.TestCase):
@@ -264,28 +263,22 @@ class HowItEnds(unittest.TestCase):
     def test_pieces(self):
         text = "Hoje fui à casa dela na rua nova.\nDepois voltei"
         self.check(
-            ("pt-BR", text, ["selecionar de casa até rua"], "Hoje fui à [casa dela na rua] nova.\nDepois voltei"),
-            ("pt-BR", text, ["selecionar entre rua e casa"], "Hoje fui à [casa dela na rua] nova.\nDepois voltei"),
-            ("pt-BR", text, ["selecionar casa até o fim"], "Hoje fui à [casa dela na rua nova.\nDepois voltei]"),
-            ("pt-BR", text, ["selecionar de casa até rua", "excluir seleção"], "Hoje fui à |nova.\nDepois voltei"),
             ("pt-BR", text, ["selecionar linha"], "Hoje fui à casa dela na rua nova.\n[Depois voltei]"),
-            ("pt-BR", text, ["selecionar daqui até o fim"], text + "|"),
-            ("pt-BR", text, ["ir para antes de casa", "selecionar daqui até rua"], "Hoje fui à [casa dela na rua] nova.\nDepois voltei"),
-            ("pt-BR", "a b a c", ["selecionar de a até c"], "a b [a c]"), ("pt-BR", "a b c d c", ["selecionar de a até c"], "[a b c] d c"))
+            ("pt-BR", text, ["selecionar linha", "excluir seleção"], "Hoje fui à casa dela na rua nova.\n|"),
+            ("pt-BR", text, ["ir para antes de casa", "selecionar linha"], "[Hoje fui à casa dela na rua nova.]\nDepois voltei"))
 
     def test_the_cursor(self):
         self.check(
             ("pt-BR", "uma casa azul", ["ir para depois de casa"], "uma casa| azul"), ("pt-BR", "uma casa azul", ["ir para antes de casa"], "uma |casa azul"),
-            ("pt-BR", "uma casa azul", ["ir para depois de casa", "bem"], "uma casa bem| azul"), ("pt-BR", "um, dois e três", ["ir para depois da vírgula"], "um,| dois e três"))
+            ("pt-BR", "uma casa azul", ["ir para depois de casa", "bem"], "uma casa bem| azul"), ("pt-BR", "um, dois e três", ["ir para depois de vírgula"], "um,| dois e três"))
 
-    def test_case_and_spaces(self):
+    def test_case(self):
         self.check(
             ("pt-BR", "uma casa azul", ["selecionar casa", "trocar caixa"], "uma [Casa] azul"),
             ("pt-BR", "uma casa azul", ["selecionar casa", "trocar caixa", "trocar caixa"], "uma [CASA] azul"),
             ("pt-BR", "uma casa azul", ["selecionar casa"] + ["trocar caixa"] * 3, "uma [casa] azul"),
             ("pt-BR", "uma casa azul", ["selecionar casa", "trocar caixa", "cancelar"], "uma casa azul|"),
-            ("pt-BR", "o anti gravity", ["juntar"], "o antigravity|"), ("pt-BR", "o anti gravity caiu", ["selecionar antigravity", "juntar"], "o antigravity| caiu"),
-            ("pt-BR", "uma\ncasa", ["juntar"], "uma\ncasa|"), ("es-ES", "una casa", ["seleccionar casa", "cambiar mayúsculas"], "una [Casa]"))
+            ("es-ES", "una casa", ["seleccionar casa", "cambiar mayúsculas"], "una [Casa]"))
         self.assertEqual([ve.next_case(text) for text in ("são paulo", "São paulo", "São Paulo", "SÃO PAULO", "sÃO")],
                          ["São paulo", "São Paulo", "SÃO PAULO", "são paulo", "são"])
 
@@ -308,7 +301,7 @@ class HowItEnds(unittest.TestCase):
             ("es-ES", "La luz", ["borrar luz", "era texto"], "La luz borrar luz|"))
 
     def test_what_is_not_there_is_said(self):
-        for phrase in ("selecionar elefante", "apagar elefante", "ir para depois de elefante", "selecionar de casa até elefante", "onde aparece", "era texto", "juntar"):
+        for phrase in ("selecionar elefante", "apagar elefante", "ir para depois de elefante", "onde aparece", "era texto"):
             with self.subTest(phrase):
                 who = dictating("casa")
                 say(who, phrase)

@@ -1,7 +1,8 @@
 """Corregir lo escrito sin salir del dictado, diciendo la palabra: "seleccionar casa", "borrar casa", "ir después de casa"...
 
 Adaptado de la versión 1.5, con sus frases:
-  - la orden es la frase ENTERA y lo que se busca tiene tres palabras como mucho: "apagar a luz da sala" se escribe;
+  - la orden es la frase ENTERA y lo que se busca tiene tres palabras como mucho: "apagar fotos da viagem passada" se escribe;
+  - con artículo es texto: "apagar a luz" es una nota; para borrar la palabra se dice "apagar luz";
   - se busca por parecido y sin mirar acentos, porque lo que se oye no siempre se escribe igual. Si se repite, vale la más
     cercana al cursor, y el panel las numera;
   - borrar solo es inmediato si la palabra está una vez y es esa. Si no, primero se pregunta;
@@ -29,7 +30,7 @@ _AS_NEWLINES = {ord(mark): "\n" for mark in _BREAKS}
 _TEXT_PATTERN, _FOCUSED, _HAS_TEXT, _KIND, _DESCENDANTS = 10014, 30008, 30040, 30003, 4
 _EDIT, _DOCUMENT = 50004, 50030
 
-Order = namedtuple("Order", "kind target other count unit ahead", defaults=("", "", 1, "", False))
+Order = namedtuple("Order", "kind target count unit ahead", defaults=("", 1, "", False))
 
 
 def fold(text):
@@ -66,20 +67,16 @@ _SAID = {
             ("next", r"(?:a )?proxim[ao](?: palavra| ocorrencia)?|palavra seguinte"),
             ("previous", r"(?:a )?(?:(?:palavra|ocorrencia) )?anterior"),
         ),
-        "join": r"junt(?:ar|a|e)(?: (?:isso|(?:as )?palavras))?|tudo junto|sem espacos?",
-        "format": r"(?:(?:aplicar|por em|em) )?(?:(?P<negrita>negrito)|(?P<cursiva>italico)|(?P<subrayar>sublinhado))",
         "delete": r"(?:apag(?:ar|ue|a)|exclu(?:ir|a|i)|delet(?:ar|e)|(?P<ahead>suprim(?:ir|a|e))) (?P<target>.+)",
-        "go": r"(?:(?:ir|va|vai)(?: para)?|cursor) (?:(?P<after>depois)|antes) d[aeo]s? (?P<target>.+)",
+        "go": r"(?:(?:ir|va|vai)(?: para)?|cursor) (?:(?P<after>depois)|antes) de (?P<target>.+)",
         "select": r"[sc]el[ei]c?cion(?:ar|e|a) (?P<target>.+)",
         "decorations": r"(?:(?:as?|os?|ess[ae]s?|est[ae]s?|ultim[ao]s?|minhas?|meus?) )*",
         "units": {"palavra": "words", "linha": "lines", "paragrafo": "paragraphs"},
         "named": r"(?:a )?palavra (?P<target>\S+)",
         "beside": (r"(?:a )?palavra anterior", r"(?:a )?(?:palavra seguinte|proxima palavra)"),
         "regions": {"a palavra": "word", "a ultima palavra": "word", "tudo": "all", "linha": "line", "a linha": "line", "paragrafo": "paragraph", "o paragrafo": "paragraph"},
+        "as_text": r"(?:[oa]s?|um|umas?|uns|ate|daqui|desde|entre) .+|.* ate .*",
         "reserved": {"tudo", "isso", "isto", "selecao", "a selecao", "selecionada", "marcada", "letra"},
-        "from_here": r"daqui (?:ate )?(?P<other>.+)|ate (?P<other2>o (?:fim|final))",
-        "from": r"(?:a parti[rd]a?(?: d[aeo])?|desde|d[aeo]) ", "from_only": r"a parti[rd]a?(?: d[aeo])? ", "between": r"entre (?P<target>.+?) e (?P<other>.+)",
-        "until": r" ate ", "the_end": r"(?:o )?(?:fim|final)",
         "times": r"(?P<what>.+?) (?P<count>\w+) vez(?:es)?",
         "keys": (
             (r"(?:seta|celta) (?:para )?a?cima", "cursor_up"), (r"(?:seta|celta) (?:para )?a?baixo", "cursor_down"),
@@ -109,20 +106,16 @@ _SAID = {
             ("next", r"(?:la )?siguiente(?: palabra| aparicion)?|palabra siguiente"),
             ("previous", r"(?:la )?(?:(?:palabra|aparicion) )?anterior"),
         ),
-        "join": r"junta(?:r)?(?: (?:eso|(?:las )?palabras))?|todo junto|sin espacios?",
-        "format": r"(?:(?:aplicar|poner en|en) )?(?:(?P<negrita>negrita)|(?P<cursiva>cursiva)|(?P<subrayar>subrayado))",
         "delete": r"(?:borrar?|eliminar?|(?P<ahead>suprimir?)) (?P<target>.+)",
-        "go": r"(?:(?:ir|ve)(?: a)?|cursor) (?:(?P<after>despues)|antes) (?:de(?: la| los| las)?|del) (?P<target>.+)",
+        "go": r"(?:(?:ir|ve)(?: a)?|cursor) (?:(?P<after>despues)|antes) de (?P<target>.+)",
         "select": r"selecc?iona(?:r)? (?P<target>.+)",
         "decorations": r"(?:(?:las?|los?|el|es[ae]s?|est[ae]s?|ultim[ao]s?|mis?) )*",
         "units": {"palabra": "words", "linea": "lines", "parrafo": "paragraphs"},
         "named": r"(?:la )?palabra (?P<target>\S+)",
         "beside": (r"(?:la )?(?:palabra anterior|anterior palabra)", r"(?:la )?(?:palabra siguiente|siguiente palabra)"),
         "regions": {"la palabra": "word", "la ultima palabra": "word", "todo": "all", "linea": "line", "la linea": "line", "parrafo": "paragraph", "el parrafo": "paragraph"},
+        "as_text": r"(?:el|l[ao]s?|un|un[ao]s?|hasta|aqui|desde|entre|a partir) .+|.* hasta .*",
         "reserved": {"todo", "eso", "esto", "seleccion", "la seleccion", "seleccionada", "marcada", "letra"},
-        "from_here": r"(?:de(?:sde)? )?aqui (?:hasta )?(?P<other>.+)|hasta (?P<other2>el (?:fin|final))",
-        "from": r"(?:a partir (?:de(?: la)?|del)|desde|de|del) ", "from_only": r"a partir (?:de(?: la)?|del) ", "between": r"entre (?P<target>.+?) y (?P<other>.+)",
-        "until": r" hasta ", "the_end": r"(?:el )?(?:fin|final)",
         "times": r"(?P<what>.+?) (?P<count>\w+) ve(?:z|ces)",
         "keys": (
             (r"flecha (?:hacia )?arriba", "cursor_up"), (r"flecha (?:hacia )?abajo", "cursor_down"),
@@ -172,37 +165,6 @@ def _starts_with_unit(plain, words):
     return bool(rest) and (first in words["reserved"] or any(first in (name, name + "s") for name in words["units"]))
 
 
-def _range(said, plain, words):
-    """"de casa até rua", "entre casa e rua", "daqui até o fim"... None si no es un trozo. Sin `target`, desde el cursor;
-    sin `other`, hasta el final."""
-    def ends(start, middle, end):
-        target, other = said[start:middle].strip(), said[end:].strip()
-        if re.fullmatch(words["the_end"], fold(other)):
-            other = ""
-        short = all(len(part.split()) <= MAX_WORDS for part in (target, other))
-        return Order("range", target, other) if short and target else None
-
-    here = re.fullmatch(words["from_here"], plain)
-    if here:
-        group = "other" if here["other"] else "other2"
-        other = said[here.start(group):here.end(group)]
-        if re.fullmatch(words["the_end"], fold(other)):
-            other = ""
-        return Order("range", "", other) if len(other.split()) <= MAX_WORDS else None
-    between = re.fullmatch(words["between"], plain)
-    if between:
-        if re.search(r" [ey] ", between["other"]):
-            return None     # "entre pão e leite e café": no se sabe cuál separa
-        return ends(between.start("target"), between.end("target"), between.start("other"))
-    prefix = re.match(words["from"], plain)
-    start = prefix.end() if prefix else 0
-    until = re.search(words["until"], plain[start:])
-    if until:
-        return ends(start, start + until.start(), start + until.end())
-    only = re.match(words["from_only"], plain)      # "de casa" a secas puede ser lo que hay escrito
-    return ends(only.end(), len(said), len(said)) if only else None
-
-
 def answer(phrase, language, marks=None):
     """La orden que se refiere a lo que se acaba de marcar o de hacer; None si no es una de ellas."""
     said, plain = _said(phrase)
@@ -235,11 +197,6 @@ def understand(phrase, language):
     """La orden de corregir que es esta frase, entera; None si hay que escribirla."""
     said, plain = _said(phrase)
     words = _words_for(language)
-    if re.fullmatch(words["join"], plain):
-        return Order("join")
-    style = re.fullmatch(words["format"], plain)
-    if style:
-        return Order("format", style.lastgroup)
     for rule, command in words["keys"]:
         if re.fullmatch(rule, plain):
             return Order("key", command)
@@ -279,13 +236,14 @@ def understand(phrase, language):
             return Order("select", target[named.start("target"):], unit="named")
         if _unit(plain, words):
             return None
-        return _range(target, plain, words) or (Order("select", target) if _searchable(target, words) else None)
+        return Order("select", target) if _searchable(target, words) else None
     return None
 
 
 def _searchable(target, words):
     plain = fold(target)
-    return 0 < len(target.split()) <= MAX_WORDS and plain not in words["reserved"] and not _starts_with_unit(plain, words)
+    return 0 < len(target.split()) <= MAX_WORDS and plain not in words["reserved"] and not (
+        _starts_with_unit(plain, words) or re.fullmatch(words["as_text"], plain))
 
 
 # --- dónde está ----------------------------------------------------------------------------------
@@ -484,18 +442,6 @@ class Field(Document):
         place = self._range_at(text, start, end)
         return bool(place) and self._settle(place, start, end)
 
-    def select_between(self, text, first, last):
-        """De un trozo a otro; None: desde el cursor, o hasta el final."""
-        pattern = self._pattern()
-        begin = self._range_at(text, *first) if first else self._selection(pattern)
-        end = self._range_at(text, *last) if last else pattern.DocumentRange
-        if not begin or not end:
-            return False
-        place = begin.Clone()
-        place.MoveEndpointByRange(_END, end, _END)
-        self._show(place)
-        return True
-
     def select_line(self):
         """La línea que se ve en la pantalla, sin su salto. Su texto; None si no se puede."""
         pattern = self._pattern()
@@ -535,13 +481,13 @@ _TEXTS = {
         "which": "Apagar qual «{0}»?", "ask": "ocorrência 2 = apago essa · excluir palavra = a marcada · cancelar",
         "not_same": "Não achei «{0}». Apago «{1}»?", "ask_one": "excluir palavra = apago · cancelar = não apago",
         "deleted": "Apaguei «{0}»", "back": "desfazer · era texto = escrevo a frase",
-        "none": "Não achei «{0}» no texto", "none_two": "Não achei «{0}» nem «{1}» no texto", "was_text": "era texto = escrevo a frase",
-        "blind": "Marcado. Diga o texto novo e eu troco", "piece": "Marquei {0} letras. Diga o texto novo e eu troco", "piece_do": "excluir seleção · aplicar negrito · cancelar",
-        "inverted": "Marquei de «{0}» até «{1}»: é a ordem do texto", "nothing": "Nada marcado. Diga «selecionar» e a palavra",
-        "where": "Onde aparece «{0}»", "only": "Só aparece {0} vezes", "no_join": "Não há espaço para tirar aqui",
+        "none": "Não achei «{0}» no texto", "was_text": "era texto = escrevo a frase",
+        "blind": "Marcado. Diga o texto novo e eu troco", "piece": "Marquei {0} letras. Diga o texto novo e eu troco", "piece_do": "excluir seleção · cancelar",
+        "nothing": "Nada marcado. Diga «selecionar» e a palavra",
+        "where": "Onde aparece «{0}»", "only": "Só aparece {0} vezes",
         "cannot": "Aqui não consigo ler o texto: não mexi em nada", "docs": "No Google Docs ainda não sei fazer isso: não mexi em nada",
         "nothing_back": "Não há o que desfazer: a última fala foi escrita", "no_word": "Não há palavra antes do cursor",
-        "none_after": "Não achei «{0}» depois do cursor", "end": "Não há texto depois do cursor",
+        "end": "Não há texto depois do cursor",
     },
     "es": {
         "marked": "«{0}» marcada. Di la correcta y la cambio", "marked_of": "«{0}» marcada, {1} de {2}. Di la correcta y la cambio",
@@ -550,13 +496,13 @@ _TEXTS = {
         "which": "¿Qué «{0}» borro?", "ask": "aparición 2 = borro esa · eliminar palabra = la marcada · cancelar",
         "not_same": "No encontré «{0}». ¿Borro «{1}»?", "ask_one": "eliminar palabra = la borro · cancelar = no",
         "deleted": "Borré «{0}»", "back": "deshacer · era texto = escribo la frase",
-        "none": "No encontré «{0}» en el texto", "none_two": "No encontré «{0}» ni «{1}» en el texto", "was_text": "era texto = escribo la frase",
-        "blind": "Marcado. Di el texto nuevo y lo cambio", "piece": "Marqué {0} letras. Di el texto nuevo y lo cambio", "piece_do": "eliminar selección · aplicar negrita · cancelar",
-        "inverted": "Marqué de «{0}» a «{1}»: es el orden del texto", "nothing": "No hay nada marcado. Di «seleccionar» y la palabra",
-        "where": "Dónde aparece «{0}»", "only": "Solo aparece {0} veces", "no_join": "Aquí no hay ningún espacio que quitar",
+        "none": "No encontré «{0}» en el texto", "was_text": "era texto = escribo la frase",
+        "blind": "Marcado. Di el texto nuevo y lo cambio", "piece": "Marqué {0} letras. Di el texto nuevo y lo cambio", "piece_do": "eliminar selección · cancelar",
+        "nothing": "No hay nada marcado. Di «seleccionar» y la palabra",
+        "where": "Dónde aparece «{0}»", "only": "Solo aparece {0} veces",
         "cannot": "Aquí no puedo leer el texto: no toqué nada", "docs": "En Google Docs aún no sé hacer eso: no toqué nada",
         "nothing_back": "No hay nada que deshacer: lo último se escribió", "no_word": "No hay ninguna palabra delante del cursor",
-        "none_after": "No encontré «{0}» después del cursor", "end": "No hay texto después del cursor",
+        "end": "No hay texto después del cursor",
     },
 }
 
@@ -635,9 +581,9 @@ class WordEditor:
         self._tell(self._t("docs" if self._docs() else "cannot"), self._t("was_text"))
         return "failed"
 
-    def _none(self, *targets):
+    def _none(self, target):
         self.forget()
-        self._tell(self._t("none_two" if len(targets) > 1 else "none", *targets), self._t("was_text"))
+        self._tell(self._t("none", target), self._t("was_text"))
         return "failed"
 
     def _search(self, target, step=0, pick=None, asking=False):
@@ -780,48 +726,6 @@ class WordEditor:
         found = self._in_field(work)
         return True if found else self._cannot() if found is None else self._none(order.target)
 
-    def _range(self, order):
-        def work(field):
-            read = field.read()
-            if read is None:
-                return None
-            text, start, end = read
-            first = max(0, start - NEAR)
-            near = text[first:end + NEAR]
-            ends = [[(first + a, first + b) for a, b, _ in find(near, target, self._sign(target))] if target else [None] for target in (order.target, order.other)]
-            missing = [target for target, places in zip((order.target, order.other), ends) if not places]
-            if missing:
-                return "missing", missing
-            cursor = start
-            pairs = [(a, b) for a in ends[0] for b in ends[1] if (b[1] if b else len(text)) > (a[0] if a else cursor) and (a is None or a != b)]
-            inverted = not pairs and all((order.target, order.other))
-            if inverted:
-                pairs = [(b, a) for a in ends[0] for b in ends[1] if a != b]
-            if not pairs:
-                return ("missing", [order.other]) if order.target else ("after", order.other)
-            # el trozo más corto y, si empatan, el más cercano: si no era ese, es el que menos estropea
-            a, b = min(pairs, key=lambda pair: ((pair[1][1] if pair[1] else len(text)) - (pair[0][0] if pair[0] else cursor),
-                                                abs((pair[0][0] if pair[0] else cursor) - cursor)))
-            if not field.select_between(text, a, b):
-                return None
-            time.sleep(0.05)
-            _, start, end = field.read()
-            return "inverted" if inverted else "marked", text[start:end], start, cursor
-
-        self.forget()
-        found = self._in_field(work)
-        if not found or (found[0] != "missing" and not found[1]):
-            return self._cannot()
-        if found[0] == "missing":
-            return self._none(*found[1])
-        if found[0] == "after":
-            self._tell(self._t("none_after", found[1]) if found[1] else self._t("end"), self._t("was_text"))
-            return "failed"
-        kind, piece, start, cursor = found
-        self._mark_piece(piece, start, cursor)
-        self._tell(self._t("inverted", order.other, order.target) if kind == "inverted" else self._t("piece", len(piece)), self._t("piece_do"), seconds=ALIVE_SECONDS)
-        return True
-
     def _mark_piece(self, piece, start, cursor):
         self._marks = Marks("", [(start, start + len(piece), 1.0)], 0, piece, self._window(), cursor)
         self._until = time.time() + ALIVE_SECONDS
@@ -943,34 +847,6 @@ class WordEditor:
             self._tell(self._t("nothing"))
             return "failed"
         self._tell(self._t("where", marks.word), *self._list(), self._t("ask" if marks.asking else "do_many"), seconds=ALIVE_SECONDS)
-        return True
-
-    def _join(self, order):
-        """Quita los espacios de lo marcado o, sin nada marcado, el que separa las dos últimas palabras."""
-        def work(field):
-            read = field.read()
-            if read is None:
-                return None
-            text, start, end = read
-            if start == end:
-                word = re.search(r"\S+\Z", text[:start])
-                if not word or text[word.start() - 1:word.start()] != " ":
-                    return False
-                spaces = re.search(r" +\Z", text[:word.start()])
-                return field.select(text, spaces.start(), start) and word.group()
-            piece = text[start:end].rstrip(_BREAKS)
-            if " " not in piece.strip() or any(mark in piece for mark in _BREAKS):
-                return False
-            return field.select(text, start, start + len(piece)) and re.sub(r"(?<=\S) +(?=\S)", "", piece)
-
-        self.forget()
-        joined = self._in_field(work)
-        if not joined:
-            if joined is None:
-                return self._cannot()
-            self._tell(self._t("no_join"), self._t("was_text"))
-            return "failed"
-        self._write(joined)
         return True
 
     def _was_text(self, order):
