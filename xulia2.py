@@ -478,7 +478,7 @@ class VoiceControlAssistant:
         self._words = voice_editing.WordEditor(
             pyautogui.press, lambda text: self._paste_text(text, settle=0.12), lambda: pyautogui.hotkey('ctrl', 'z'),
             lambda: ctypes.windll.user32.GetForegroundWindow(), lambda: self.language,
-            lambda word: spelling.suggestions(word, self.language), self._sign_called)
+            self._instead_of, self._sign_called)
         # None makes SpeechRecognition use the operating system's default input.
         self.mic_index = None
         self.commands = self._build_command_patterns()
@@ -1123,7 +1123,7 @@ class VoiceControlAssistant:
         listener = getattr(self, '_listener', None)
         return PanelState(mode, self.language, heard, heard_time, verdict, chips,
                           listener.now() if listener else (None, 0.0), bool(getattr(self, '_google_down_until', 0)),
-                          lines if time.time() < until else self._words.lines if mode == 'dictation' else ())
+                          lines if time.time() < until else (), card=self._words.card if mode == 'dictation' else None)
 
     def _update_tray_icon(self):
         if self.icon is not None:
@@ -2203,6 +2203,8 @@ class VoiceControlAssistant:
                 self._words.nothing_done()
             if key in self._MOVES_THE_CURSOR and done != 'failed':
                 self._cursor_moved()
+            if key in ('borrarlinea', 'borrar_varios') and done != 'failed':
+                self._words.obeyed(phrase)
             return
         leave = self._leaves_dictation(stripped)
         if marked is not None and leave is not None:
@@ -2239,6 +2241,12 @@ class VoiceControlAssistant:
     def _edit_by_voice(self, order, phrase):
         """Hace la orden; si no se pudo, el panel dice por qué y "era texto" escribe la frase."""
         words = self._words
+        if words.held is not None and order.kind in ('confirm', 'was_text'):
+            held = words.held
+            if order.kind == 'was_text':    # se quería escribir, y no encima de todo
+                words.let_go()
+            self._dictate_text(held, sure=order.kind == 'confirm')
+            return
         if order.kind == 'was_text':
             said = words.do(order)
             if said == 'failed':
@@ -2254,7 +2262,7 @@ class VoiceControlAssistant:
             if done == 'keys':
                 done = self._select_with_keys(order.target)
                 if done != 'failed':
-                    words.marked_with_keys()
+                    words.marked_with_keys(whole=order.target == 'all')
         except Exception as exc:
             print("Error al corregir por voz:", exc)
             traceback.print_exc()
@@ -2278,7 +2286,10 @@ class VoiceControlAssistant:
 
     def _delete_while_dictating(self, order):
         self._words.forget()
-        return self._delete_text(order.unit, order.count, order.ahead)
+        done = self._delete_text(order.unit, order.count, order.ahead)
+        if done is True and order.unit != "words":
+            self._words.obeyed(self._words.last_phrase)
+        return done
 
     _EDITS = {'key': _press_while_dictating, 'unit': _delete_while_dictating}
 
@@ -2301,6 +2312,11 @@ class VoiceControlAssistant:
             phrase = spelling.corrected(phrase, self.language)[0]
         self._dictate_text(phrase)
 
+    def _instead_of(self, word):
+        """Lo que puede ir en lugar de una palabra: lo que propone el corrector y, si existe, las que suenan igual."""
+        fixes = [] if spelling.exists(word, self.language) else spelling.suggestions(word, self.language)
+        return fixes + spelling.alike(word, self.language)
+
     def _sign_called(self, name):
         """El signo que se escribe diciendo eso: "vírgula" -> ","; "" si no es ninguno."""
         pieces = dictation.compose(name, self.dictation_replacements or [], "a", getattr(self, 'literal_word', None) or 'literal')
@@ -2316,6 +2332,8 @@ class VoiceControlAssistant:
                 escaped = re.search(rf"(?:^|\s){re.escape(literal)}\s*\Z", phrase[:match.start()], re.I)
                 return None if escaped else match.start()
         return None
+
+    _KEEP_THE_SELECTION = ('copiar', 'dictation_on', 'help', 'hide_help')
 
     def _run_command(self, key, match, phrase, heard):
         """True si se ejecutó, False si su acción dijo que no era para ella, None si falló (ya avisado)."""
@@ -2335,6 +2353,11 @@ class VoiceControlAssistant:
         if not handled:
             return False
         self._panel_last = (time.time(), heard, self._outcome or ('failed' if handled == 'failed' else 'done'))
+        if key == 'seleccionar_todo':       # si ahora empieza a dictar, la primera frase borraría el texto
+            self._words.remember(None)
+            self._words.marked_with_keys(whole=True)
+        elif key not in self._KEEP_THE_SELECTION:
+            self._words.forget()
         # "una mayúscula" vale para lo siguiente que se haga
         if getattr(self, '_single_shift', False) and key != 'una_mayuscula' and not getattr(self, 'spell_mode', False):
             try:
@@ -2402,11 +2425,35 @@ class VoiceControlAssistant:
 
     _marked = None          # lo que se oyó de la puntuación de la frase que se va a escribir
 
-    def _dictate_text(self, phrase):
+    def _may_write(self, phrase):
+        """False si lo dictado borraría mucho texto marcado: queda esperando a "confirmar". Quien sigue dictando no quería
+        borrarlo: se suelta y se escribe todo, sin perder ninguna frase."""
+        words = self._words
+        waiting = words.held
+        if waiting is not None:
+            if voice_editing.likeness(voice_editing.fold(waiting), voice_editing.fold(phrase)) > 0.8:
+                return True     # lo repitió
+            words.let_go()
+            self._dictate_text(waiting)
+        size = words.too_much()
+        if not size:
+            return True
+        words.hold(phrase, size)
+        self.notify('Hay mucho texto marcado: no lo escribí', failed='failed')
+        self._outcome = 'failed'
+        return False
+
+    def _dictate_text(self, phrase, sure=False):
         """Escribe lo dictado en la ventana activa, pegándolo (el portapapeles queda como estaba). El signo que la separa de
         la frase anterior se escribe ahora, delante."""
         marked, self._marked = self._marked, None
         if not (phrase or '').strip():
+            return
+        sign = self._sign_called(phrase) if self._words.marks else ""
+        if sign and sign in voice_editing.CLOSING and self._words.sign_after(sign):
+            self._cursor_moved()
+            return
+        if not sure and not self._may_write(phrase):
             return
         if self._words.before_writing():        # va encima de lo marcado: es un trozo de una oración, no una frase nueva
             if marked is not None and marked.end in ("?", "!") and phrase.endswith(marked.end):

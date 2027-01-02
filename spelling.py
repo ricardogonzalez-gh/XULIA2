@@ -117,6 +117,40 @@ def suggestions(word, language):
         return []
 
 
+# Existen y suenan igual: el corrector no las ve. Aquí, las que no salen cambiando letras (_ALIKE)
+_TOGETHER = {"pt": (("mas", "mais", "más"), ("porque", "por que", "porquê", "por quê"), ("onde", "aonde"), ("senão", "se não"), ("afim", "a fim"),
+                    ("tampouco", "tão pouco"), ("demais", "de mais"), ("a", "à", "há"), ("acerca", "a cerca", "há cerca"), ("contudo", "com tudo"),
+                    ("sobretudo", "sobre tudo"), ("nenhum", "nem um"), ("agente", "a gente"), ("portanto", "por tanto"), ("enfim", "em fim")),
+             "es": (("porque", "por qué", "por que", "porqué"), ("sino", "si no"), ("haber", "a ver"), ("hay", "ahí", "ay"), ("tampoco", "tan poco"),
+                    ("también", "tan bien"), ("asimismo", "así mismo"), ("sobretodo", "sobre todo"), ("halla", "haya", "allá"))}
+# Letras que se pueden cambiar sin que cambie (casi) el sonido
+_ALIKE = {"pt": ((r"ss(?=[ei])", "c"), (r"c(?=[ei])", "ss"), (r"ss", "ç"), (r"ç", "ss"), (r"\bs(?=[ei])", "c"), (r"\bc(?=[ei])", "s"), (r"(?<=[nrl])s(?=[ei])", "c"),
+                 (r"(?<=[nrl])c(?=[ei])", "s"), (r"(?<=[aeiou])s(?=[aeiou])", "z"), (r"z", "s"), (r"x", "ch"), (r"ch", "x"), (r"j(?=[ei])", "g"),
+                 (r"g(?=[ei])", "j"), (r"u(?=[bcdfgjmnpqstvxz]|$)", "l"), (r"l(?=[bcdfgjmnpqstvxz]|$)", "u"), (r"\be", "i"), (r"\bi", "e"), (r"e(?!$)", "i"),
+                 (r"i(?!$)", "e"), (r"o(?!$)", "u"), (r"u(?!$)", "o"), (r"az$", "ás"), (r"ás$", "az"), (r"ez$", "ês"), (r"ês$", "ez"), (r"oz$", "ós"),
+                 (r"ós$", "oz"), (r"\bh", ""), (r"\b(?=[aeiou])", "h"), (r"á$", "ar"), (r"ar$", "á"), (r"ê$", "er"), (r"er$", "ê"), (r"am$", "ão"), (r"ão$", "am")),
+          "es": ((r"b", "v"), (r"v", "b"), (r"ll", "y"), (r"y", "ll"), (r"s", "z"), (r"z", "s"), (r"s(?=[ei])", "c"), (r"c(?=[ei])", "s"),
+                 (r"g(?=[eié])", "j"), (r"j(?=[eié])", "g"), (r"\bh", ""), (r"\b(?=[aeiou])", "h"), (r"x(?=[bcdfgptv])", "s"), (r"s(?=[cptv])", "x"))}
+_ACCENTS = {"pt": ("aáâãà", "eéê", "ií", "oóôõ", "uú"), "es": ("aá", "eé", "ií", "oó", "uúü", "nñ")}
+
+
+def alike(word, language):
+    """Palabras que existen y suenan como esta, que también existe: "está" y "esta", "sessão" y "seção", "mas" y "mais"."""
+    plain, found = word.lower(), []
+    for group in _TOGETHER.get(language[:2], ()):
+        if plain in group:
+            found += group
+    if _checker(language) is None:
+        return [other for other in found if other != plain]
+    for letters in _ACCENTS.get(language[:2], ()):
+        for place in (match.start() for match in re.finditer(f"[{letters}]", plain)):
+            found += [plain[:place] + other + plain[place + 1:] for other in letters]
+    for pattern, other in _ALIKE.get(language[:2], ()):
+        found += [plain[:match.start()] + other + plain[match.end():] for match in re.finditer(pattern, plain)]
+    return [other for other in dict.fromkeys(found) if other != plain and all(len(part) > 1 or part in "aeoàéyó" for part in other.split())
+            and exists(other, language)]
+
+
 def _first_suggestion(word, language):
     return next(_suggested(word, language), "")
 

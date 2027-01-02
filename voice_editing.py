@@ -16,14 +16,17 @@ import unicodedata
 from collections import namedtuple
 
 import numbered_buttons as nb
+from edit_card import Card
 from last_word import last_word
 from text_editing import _CHARACTER, _END, _LINE, _START, Document, in_google_docs
 
 MAX_WORDS = 3           # de lo que se busca
 NEAR = 20000            # caracteres que se miran a cada lado del cursor
+CLOSING = ",.;:!?…"     # los signos que van detrás de una palabra
 SHOWN = 8               # apariciones que se enseñan: leer más no ayuda a elegir
 SAME, LIKE, LIKE_PHRASE = 0.9, 0.6, 0.7     # parecido: es la misma; vale si no hay otra; lo mismo, con varias palabras
-ALIVE_SECONDS, NOTICE_SECONDS = 120, 9
+ALIVE_SECONDS, WHOLE_SECONDS, NOTICE_SECONDS = 120, 300, 9
+MUCH = 200              # letras marcadas: unas tres frases. Con más, antes de escribir encima se pregunta
 _UIA_SECONDS = 2.0
 _BREAKS = "\r\n\v\f\u2028\u2029"
 _AS_NEWLINES = {ord(mark): "\n" for mark in _BREAKS}
@@ -58,6 +61,7 @@ _SAID = {
             ("pick", r"(?:(?:ir|vai|va) para )?(?:[ao] |na )?" + _ORDINAL + r"(?: vez| ocorrencia| delas| palavra)?"),
             ("pick", r"(?:(?:ir|vai|va) para )?(?:a |na )?o?correncias? ?(?:numero )?(?P<number>\w+)"),
             ("suggestion", r"(?:(?:a )?opcao(?: numero)?|numero|escolh(?:er|a)|correcao numero) (?P<number>\w+)"),
+            ("confirm", r"confirm(?:ar|o|a)|sim"),
             ("accept", r"pronto|aceit(?:ar|o)(?: palavra)?|confirmar|manter(?: palavra| assim)?|desmarcar(?: selecao)?"
                        r"|(?:cancelar?|soltar|tirar)(?: a)? selecao"),
             ("cancel", r"cancelar?(?: correcao)?|fechar(?: o)? painel"),
@@ -98,6 +102,7 @@ _SAID = {
             ("pick", r"(?:(?:ir|ve) a )?(?:la )?" + _ORDINAL + r"(?: vez| aparicion| de ellas| palabra)?"),
             ("pick", r"(?:(?:ir|ve) a )?(?:la )?(?:aparicion|ocurrencia) ?(?:numero )?(?P<number>\w+)"),
             ("suggestion", r"(?:(?:la )?opcion(?: numero)?|numero|elegir|elige) (?P<number>\w+)"),
+            ("confirm", r"confirm(?:ar|o|a)|si"),
             ("accept", r"listo|aceptar(?: palabra)?|acepto|confirmar|dejar asi|desmarcar|(?:cancelar?|soltar|quitar)(?: la)? seleccion"),
             ("cancel", r"cancelar?(?: correccion)?|cerrar(?: el)? panel"),
             ("delete_marked", r"(?:eliminar?|borrar?|suprimir) (?:(?:la )?palabra(?: (?:seleccion|marc)ada)?|(?:la )?seleccion"
@@ -174,7 +179,7 @@ def answer(phrase, language, marks=None):
             return Order(kind)
     for kind, rule in words["marked"] if marks else ():
         match = re.fullmatch(rule, plain)
-        if not match:
+        if not match or (kind == "confirm" and marks.held is None):
             continue
         said_number = match.groupdict()
         if said_number.get("ordinal"):
@@ -386,6 +391,14 @@ class Field(Document):
                 start = near
         return text, start, start + len(chosen)
 
+    def spot(self):
+        """(x, y, ancho, alto) en la pantalla de lo seleccionado; None si no se sabe."""
+        try:
+            places = self._selection(self._pattern()).GetBoundingRectangles()
+            return tuple(round(value) for value in places[:4]) if len(places) >= 4 else None
+        except Exception:
+            return None
+
     def _range_at(self, text, start, end):
         """Se busca por su texto: contar caracteres falla, porque un salto de línea vale uno o dos según el programa."""
         whole = self._pattern().DocumentRange
@@ -475,34 +488,44 @@ class Field(Document):
 
 _TEXTS = {
     "pt": {
-        "marked": "«{0}» marcada. Diga a certa e eu troco", "marked_of": "«{0}» marcada, {1} de {2}. Diga a certa e eu troco",
-        "option": "número {0}: {1}", "do": "excluir palavra · trocar caixa · cancelar",
-        "do_many": "ocorrência 2 · próxima · anterior · excluir palavra · cancelar",
-        "which": "Apagar qual «{0}»?", "ask": "ocorrência 2 = apago essa · excluir palavra = a marcada · cancelar",
-        "not_same": "Não achei «{0}». Apago «{1}»?", "ask_one": "excluir palavra = apago · cancelar = não apago",
-        "deleted": "Apaguei «{0}»", "back": "desfazer · era texto = escrevo a frase",
-        "none": "Não achei «{0}» no texto", "was_text": "era texto = escrevo a frase",
-        "blind": "Marcado. Diga o texto novo e eu troco", "piece": "Marquei {0} letras. Diga o texto novo e eu troco", "piece_do": "excluir seleção · cancelar",
-        "nothing": "Nada marcado. Diga «selecionar» e a palavra",
-        "where": "Onde aparece «{0}»", "only": "Só aparece {0} vezes",
-        "cannot": "Aqui não consigo ler o texto: não mexi em nada", "docs": "No Google Docs ainda não sei fazer isso: não mexi em nada",
-        "nothing_back": "Não há o que desfazer: a última fala foi escrita", "no_word": "Não há palavra antes do cursor",
-        "end": "Não há texto depois do cursor",
+        # títulos
+        "correction": "CORREÇÃO", "which": "APAGAR QUAL?", "this_one": "APAGAR ESTA?", "piece": "TRECHO MARCADO", "all": "TEXTO INTEIRO MARCADO",
+        "deleted": "APAGUEI", "obeyed": "ENTENDI COMO COMANDO", "none": "NÃO ACHEI", "cannot": "NÃO MEXI EM NADA", "nothing": "NADA MARCADO",
+        "nothing_back": "NADA A DESFAZER", "nothing_there": "NADA A MARCAR", "held": "NÃO ESCREVI",
+        # listas
+        "change": "TROCAR POR  ·  “número 2”", "where": "ONDE APARECE  ·  “ocorrência 2”", "count": "{0} de {1}",
+        # textos
+        "none_body": "“{0}” não está no texto. Não mexi em nada.", "not_same": "Não achei “{0}”. É esta?", "cannot_body": "Aqui não consigo ler o texto.",
+        "docs": "No Google Docs ainda não sei fazer isso.", "nothing_body": "Diga “selecionar” e a palavra que quer trocar.",
+        "nothing_back_body": "A última fala foi escrita como texto.", "no_word": "Não há palavra antes do cursor.", "end": "Não há texto aqui.",
+        "only": "Só aparece {0} vezes", "letters": "{0} letras.", "said": "“{0}”",
+        "held_body": "Ouvi “{0}”. Há {1} letras marcadas, e escrever agora apagaria tudo isso.",
+        "held_all": "Ouvi “{0}”. O texto inteiro está marcado, e escrever agora apagaria tudo.",
+        # lo que se puede decir, y lo que hace
+        "say": ("diga a palavra certa", "troca"), "delete": ("excluir palavra", "apaga"), "case": ("trocar caixa", "maiúsculas"),
+        "accept": ("pronto", "fica assim"), "cancel": ("cancelar", "volta como estava"), "pick": ("ocorrência N", "apaga essa"),
+        "move": ("próxima · anterior", "muda a marcada"), "delete_it": ("excluir palavra", "apaga a marcada"), "keep": ("cancelar", "não apaga nada"),
+        "new": ("diga o texto novo", "troca"), "new_big": ("diga o texto novo", "troca, depois de confirmar"), "delete_piece": ("excluir seleção", "apaga"),
+        "loose": ("cancelar", "solta"), "back": ("desfazer", "volta"), "was_text": ("era texto", "escreve a frase"), "confirm": ("confirmar", "escreve no lugar de tudo"),
+        "loose_all": ("cancelar", "solta e não apaga nada"),
     },
     "es": {
-        "marked": "«{0}» marcada. Di la correcta y la cambio", "marked_of": "«{0}» marcada, {1} de {2}. Di la correcta y la cambio",
-        "option": "número {0}: {1}", "do": "eliminar palabra · cambiar mayúsculas · cancelar",
-        "do_many": "aparición 2 · siguiente · anterior · eliminar palabra · cancelar",
-        "which": "¿Qué «{0}» borro?", "ask": "aparición 2 = borro esa · eliminar palabra = la marcada · cancelar",
-        "not_same": "No encontré «{0}». ¿Borro «{1}»?", "ask_one": "eliminar palabra = la borro · cancelar = no",
-        "deleted": "Borré «{0}»", "back": "deshacer · era texto = escribo la frase",
-        "none": "No encontré «{0}» en el texto", "was_text": "era texto = escribo la frase",
-        "blind": "Marcado. Di el texto nuevo y lo cambio", "piece": "Marqué {0} letras. Di el texto nuevo y lo cambio", "piece_do": "eliminar selección · cancelar",
-        "nothing": "No hay nada marcado. Di «seleccionar» y la palabra",
-        "where": "Dónde aparece «{0}»", "only": "Solo aparece {0} veces",
-        "cannot": "Aquí no puedo leer el texto: no toqué nada", "docs": "En Google Docs aún no sé hacer eso: no toqué nada",
-        "nothing_back": "No hay nada que deshacer: lo último se escribió", "no_word": "No hay ninguna palabra delante del cursor",
-        "end": "No hay texto después del cursor",
+        "correction": "CORRECCIÓN", "which": "¿CUÁL BORRO?", "this_one": "¿BORRO ESTA?", "piece": "TROZO MARCADO", "all": "TODO EL TEXTO MARCADO",
+        "deleted": "BORRADO", "obeyed": "LO ENTENDÍ COMO ORDEN", "none": "NO LA ENCONTRÉ", "cannot": "NO TOQUÉ NADA", "nothing": "NADA MARCADO",
+        "nothing_back": "NADA QUE DESHACER", "nothing_there": "NADA QUE MARCAR", "held": "NO LO ESCRIBÍ",
+        "change": "CAMBIAR POR  ·  “número 2”", "where": "DÓNDE APARECE  ·  “aparición 2”", "count": "{0} de {1}",
+        "none_body": "“{0}” no está en el texto. No toqué nada.", "not_same": "No encontré “{0}”. ¿Es esta?", "cannot_body": "Aquí no puedo leer el texto.",
+        "docs": "En Google Docs aún no sé hacer eso.", "nothing_body": "Di “seleccionar” y la palabra que quieres cambiar.",
+        "nothing_back_body": "Lo último se escribió como texto.", "no_word": "No hay ninguna palabra delante del cursor.", "end": "Aquí no hay texto.",
+        "only": "Solo aparece {0} veces", "letters": "{0} letras.", "said": "“{0}”",
+        "held_body": "Oí “{0}”. Hay {1} letras marcadas, y escribir ahora borraría todo eso.",
+        "held_all": "Oí “{0}”. Todo el texto está marcado, y escribir ahora lo borraría.",
+        "say": ("di la palabra correcta", "la cambia"), "delete": ("eliminar palabra", "la borra"), "case": ("cambiar mayúsculas", "mayúsculas"),
+        "accept": ("listo", "se queda así"), "cancel": ("cancelar", "como estaba"), "pick": ("aparición N", "borra esa"),
+        "move": ("siguiente · anterior", "marca otra"), "delete_it": ("eliminar palabra", "borra la marcada"), "keep": ("cancelar", "no borra nada"),
+        "new": ("di el texto nuevo", "lo cambia"), "new_big": ("di el texto nuevo", "lo cambia, tras confirmar"), "delete_piece": ("eliminar selección", "lo borra"),
+        "loose": ("cancelar", "lo suelta"), "back": ("deshacer", "lo devuelve"), "was_text": ("era texto", "escribe la frase"), "confirm": ("confirmar", "lo escribe en lugar de todo"),
+        "loose_all": ("cancelar", "lo suelta y no borra nada"),
     },
 }
 
@@ -514,17 +537,19 @@ class Marks:
         self.target, self.places, self.index, self.window = target, places, index, window
         self.cursor = cursor                # dónde se estaba escribiendo: "cancelar" vuelve allí
         self.word = self.original = text
-        self.asking, self.suggestions, self.contexts = False, [], []
+        self.asking, self.suggestions, self.contexts, self.spot = False, [], [], None
+        self.whole, self.held = False, None     # ¿es todo el texto?; lo que se dictó y espera a que se confirme
 
 
 class WordEditor:
     """`press(tecla)` y `write(texto)` van a la ventana activa; `undo()` es su Ctrl+Z. `do(orden)` devuelve True; 'failed';
     'keys', si aquí no se puede leer y hay que hacerlo con teclas; o None si al final no era una orden: hay que escribirla."""
 
-    def __init__(self, press, write, undo, window, language, suggestions=lambda word: [], sign=lambda target: "", field=Field, docs=in_google_docs):
+    def __init__(self, press, write, undo, window, language, suggestions=lambda word: [], sign=lambda target: "", field=Field, docs=in_google_docs,
+                 glance=Document):
         self._press, self._write, self._undo, self._window, self._language = press, write, undo, window, language
-        self._suggestions, self._sign, self._field, self._docs = suggestions, sign, field, docs
-        self._notice, self._marks, self._until = ((), 0, None), None, 0
+        self._suggestions, self._sign, self._field, self._docs, self._glance = suggestions, sign, field, docs, glance
+        self._notice, self._marks, self._until = (None, 0, None), None, 0
         self._last = None       # lo último que se obedeció, por si era texto: [frase, (texto, cursor...) de antes, ventana, ¿se hizo?]
 
     # --- lo que el resto pregunta ---
@@ -536,13 +561,17 @@ class WordEditor:
         return self._marks
 
     @property
-    def lines(self):
-        """Lo que hay que enseñar ahora."""
-        lines, until, window = self._notice
-        return lines if time.time() < until and self._window() == window else ()
+    def card(self):
+        """La tarjeta que hay que enseñar ahora, o None."""
+        card, until, window = self._notice
+        return card if card and time.time() < until and self._window() == window else None
+
+    @property
+    def last_phrase(self):
+        return self._last[0] if self._last else ""
 
     def forget(self):
-        self._marks, self._notice = None, ((), 0, None)
+        self._marks, self._notice = None, (None, 0, None)
 
     def before_writing(self):
         """Se va a dictar texto. True si va encima de lo marcado."""
@@ -568,22 +597,25 @@ class WordEditor:
 
     # --- piezas ---
     def _t(self, name, *values):
-        return _TEXTS["pt" if self._language().lower().startswith("pt") else "es"][name].format(*values)
+        text = _TEXTS["pt" if self._language().lower().startswith("pt") else "es"][name]
+        return text.format(*values) if isinstance(text, str) else text
 
-    def _tell(self, *lines, seconds=NOTICE_SECONDS):
-        self._notice = tuple(line for line in lines if line), time.time() + seconds, self._window()
+    def _tell(self, title, *actions, seconds=NOTICE_SECONDS, **rest):
+        """Enseña una tarjeta: su título, lo que se puede decir ahora y lo demás que lleve (ver edit_card.Card)."""
+        card = Card(self._t(title), heads=(self._t("change"), self._t("where")), actions=tuple(self._t(name) for name in actions), **rest)
+        self._notice = card, time.time() + seconds, self._window()
 
-    def _in_field(self, work, seconds=_UIA_SECONDS):
+    def _in_field(self, work, seconds=_UIA_SECONDS, field=None):
         """work(campo) en otro hilo y con límite: un programa colgado no puede parar la voz. None si no se puede leer."""
-        return None if self._docs() else nb._in_time(lambda: work(self._field()), seconds)
+        return None if self._docs() else nb._in_time(lambda: work((field or self._field)()), seconds)
 
     def _cannot(self):
-        self._tell(self._t("docs" if self._docs() else "cannot"), self._t("was_text"))
+        self._tell("cannot", "was_text", body=self._t("docs" if self._docs() else "cannot_body"))
         return "failed"
 
     def _none(self, target):
         self.forget()
-        self._tell(self._t("none", target), self._t("was_text"))
+        self._tell("none", "was_text", body=self._t("none_body", target))
         return "failed"
 
     def _search(self, target, step=0, pick=None, asking=False):
@@ -612,15 +644,15 @@ class WordEditor:
                 index = nearest(places, start, len(text))
             if not field.select(text, *places[index][:2]):
                 return None
-            return text, start, places, index
+            return text, start, places, index, field.spot()
 
         found = self._in_field(work)
         if not found:
             return found
-        text, start, places, index = found
+        text, start, places, index, spot = found
         chosen = places[index]
         new = Marks(target, places, index, text[chosen[0]:chosen[1]], self._window(), marks.cursor if marks else start)
-        new.asking = asking
+        new.asking, new.spot = asking, spot
         new.contexts = [around(text, a, b) for a, b, _ in places]
         self._marks, self._until = new, time.time() + ALIVE_SECONDS
         return (text, *chosen)
@@ -629,25 +661,26 @@ class WordEditor:
         """Las apariciones numeradas; siempre se ve la marcada."""
         marks = self._marks
         first = max(0, min(marks.index - SHOWN // 2, len(marks.contexts) - SHOWN))
-        return [f"{'►' if i == marks.index else '   '} {i + 1}   {marks.contexts[i]}" for i in range(first, min(first + SHOWN, len(marks.contexts)))]
+        return dict(places=tuple(enumerate(marks.contexts[first:first + SHOWN], first + 1)), current=marks.index - first,
+                    count=self._t("count", marks.index + 1, len(marks.places)))
 
-    def _show_marked(self):
+    def _show_marked(self, body=""):
         marks = self._marks
-        if not marks.target:
-            self._tell(self._t("blind") if marks.word is None else self._t("piece", len(marks.word)), self._t("piece_do"), seconds=ALIVE_SECONDS)
-            return True
-        many = len(marks.places) > 1
-        options = "   ".join(self._t("option", i, word) for i, word in enumerate(marks.suggestions, 1))
-        self._tell(self._t("marked_of", marks.word, marks.index + 1, len(marks.places)) if many else self._t("marked", marks.word),
-                   options, *(self._list() if many else ()), self._t("do_many" if many else "do"), seconds=ALIVE_SECONDS)
+        if marks.target:
+            self._tell("correction", "say", "delete", "case", "accept", "cancel", word=marks.word, body=body, spot=marks.spot, seconds=ALIVE_SECONDS,
+                       options=tuple(enumerate(marks.suggestions, 1)), **(self._list() if len(marks.places) > 1 else {}))
+        else:
+            big = len(marks.word or "") > MUCH
+            self._tell("all" if marks.whole else "piece", "new_big" if big else "new", "delete_piece", "loose", spot=marks.spot, seconds=ALIVE_SECONDS,
+                       body="" if marks.word is None else self._t("letters", len(marks.word)))
         return True
 
     def _show_question(self):
         marks = self._marks
         if len(marks.places) > 1:
-            self._tell(self._t("which", marks.word), *self._list(), self._t("ask"), seconds=ALIVE_SECONDS)
+            self._tell("which", "pick", "move", "delete_it", "keep", word=marks.word, spot=marks.spot, seconds=ALIVE_SECONDS, **self._list())
         else:
-            self._tell(self._t("not_same", marks.target, marks.word), self._t("ask_one"), seconds=ALIVE_SECONDS)
+            self._tell("this_one", "delete", "keep", body=self._t("not_same", marks.target), word=marks.word, spot=marks.spot, seconds=ALIVE_SECONDS)
         return True
 
     def _delete_marked_word(self):
@@ -670,7 +703,7 @@ class WordEditor:
             return self._cannot()
         self._press("backspace")
         self.forget()
-        self._tell(self._t("deleted", marks.word if len(marks.word) < 40 else marks.word[:38] + "…"), self._t("back"))
+        self._tell("deleted", "back", "was_text", body=self._t("said", marks.word if len(marks.word) < 40 else marks.word[:38] + "…"))
         return True
 
     def _go_back(self, marks):
@@ -678,12 +711,64 @@ class WordEditor:
         if marks.cursor is None or not self._in_field(lambda field: field.put_cursor(field.read()[0], marks.cursor)):
             self._press("right")        # suelta la selección: si no, lo siguiente que se dictara la borraría
 
-    def marked_with_keys(self):
+    def marked_with_keys(self, whole=False):
         """Se marcó con teclas: también vale "cancelar", y no puede escribirse encima."""
         before = self._last and self._last[1]
         self._marks = Marks("", [(0, 0, 1.0)], 0, None, self._window(), before[1] if before else None)
-        self._until = time.time() + ALIVE_SECONDS
-        self._tell(self._t("blind"), self._t("piece_do"), seconds=ALIVE_SECONDS)
+        self._marks.whole = whole
+        self._until = time.time() + (WHOLE_SECONDS if whole else ALIVE_SECONDS)
+        self._show_marked()
+
+    # --- que lo dictado no borre un texto entero ---
+    @property
+    def held(self):
+        """La frase que espera a que se confirme, o None."""
+        return self.marks.held if self.marks else None
+
+    def too_much(self):
+        """Cuántas letras hay marcadas, si son tantas que escribir encima sería casi siempre un error; -1, todo el texto sin saber cuántas."""
+        size = self._in_field(lambda field: len(field.chosen(MUCH + 1)), 0.4, self._field if self.marks else self._glance)
+        if size is None:
+            return -1 if self.marks and self.marks.whole else 0
+        return (self._in_field(lambda field: len(field.chosen(-1))) or size) if size > MUCH else 0
+
+    def hold(self, phrase, size):
+        """No se escribe `phrase` todavía: se dice por qué y cómo seguir."""
+        if not self.marks:
+            read = self._in_field(lambda field: field.read())
+            self._marks = Marks("", [(0, 0, 1.0)], 0, None, self._window(), read[2] if read else None)
+        self._marks.held, self._marks.asking, self._until = phrase, False, time.time() + WHOLE_SECONDS
+        shown = phrase if len(phrase) <= 60 else phrase[:58].rpartition(" ")[0] + "…"
+        self._tell("held", "confirm", "loose_all", body=self._t("held_all", shown) if size < 0 else self._t("held_body", shown, size), seconds=WHOLE_SECONDS)
+
+    def let_go(self):
+        """Suelta lo marcado, sin borrarlo."""
+        marks = self.marks
+        self.forget()
+        if marks:
+            self._go_back(marks)
+
+    def sign_after(self, sign):
+        """Con una palabra marcada, "vírgula" no la cambia por una coma: la pone detrás, o en lugar del signo que ya tenga."""
+        marks = self.marks
+        if not marks or marks.asking or marks.held is not None or not re.search(r"\w", marks.word or "") or not marks.target:
+            return False
+
+        def work(field):
+            text, start, end = field.read()
+            if text[start:end] != marks.word:
+                return False
+            return field.select(text, end, end + 1) if text[end:end + 1] in tuple(CLOSING) else field.put_cursor(text, end)
+
+        if not self._in_field(work):
+            return False
+        self.forget()
+        self._write(sign)
+        return True
+
+    def obeyed(self, phrase):
+        """Se borró una línea o un párrafo: que se vea que aquello se entendió como orden, y cómo volver."""
+        self._tell("obeyed", "back", "was_text", body=self._t("said", phrase))
 
     # --- cada orden ---
     def _select(self, order):
@@ -696,7 +781,7 @@ class WordEditor:
 
     def _offer(self):
         """Enseña lo marcado, con lo que el corrector pondría en su lugar."""
-        self._marks.suggestions = [word for word in self._suggestions(self._marks.word) if fold(word) != fold(self._marks.word)][:4]
+        self._marks.suggestions = [word for word in self._suggestions(self._marks.word) if word.lower() != self._marks.word.lower()][:4]
         return self._show_marked()
 
     def _delete(self, order):
@@ -753,7 +838,7 @@ class WordEditor:
         if found is None:
             return "keys"
         if not found[0]:
-            self._tell(self._t("no_word" if order.target == "word" else "end"), self._t("was_text"))
+            self._tell("nothing_there", "was_text", body=self._t("no_word" if order.target == "word" else "end"))
             return "failed"
         self._mark_piece(*found)
         if order.target == "word":
@@ -763,7 +848,8 @@ class WordEditor:
     def _pick(self, order):
         marks = self._marks
         if order.count > len(marks.places):
-            self._tell(self._t("only", len(marks.places)), *self._list(), seconds=ALIVE_SECONDS)
+            self._show_question() if marks.asking else self._show_marked()
+            self._notice = self._notice[0]._replace(body=self._t("only", len(marks.places))), *self._notice[1:]
             return "failed"
         return self._again(pick=order.count - 1)
 
@@ -844,21 +930,23 @@ class WordEditor:
     def _where(self, order):
         marks = self.marks
         if not marks or not marks.target:
-            self._tell(self._t("nothing"))
+            self._tell("nothing", body=self._t("nothing_body"))
             return "failed"
-        self._tell(self._t("where", marks.word), *self._list(), self._t("ask" if marks.asking else "do_many"), seconds=ALIVE_SECONDS)
-        return True
+        return self._show_question() if marks.asking else self._show_marked()
 
     def _was_text(self, order):
         """Deshace lo que se obedeció y deja el cursor donde estaba. La frase que hay que escribir; 'failed' si no hay."""
         last, self._last = self._last, None
+        with_keys = self.marks and self.marks.word is None
         self.forget()
         if not last or last[2] != self._window():
-            self._tell(self._t("nothing_back"))
+            self._tell("nothing_back", body=self._t("nothing_back_body"))
             return "failed"
         phrase, before, _, done = last
         if before is None:
-            if done:
+            if with_keys:
+                self._press("right")    # marcar no se deshace: se suelta, o la frase borraría lo marcado
+            elif done:
                 self._undo()
             return phrase
         previous = None
