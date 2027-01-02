@@ -11,7 +11,11 @@ Atualizado em 02/01/2027. Regras e aprendizados estão em [CLAUDE.md](CLAUDE.md)
    20 de 45 itens de uma lista de tarefas. Proposta, à espera de decisão: ensinar só cinco ("risca isso", "apagar palavra",
    "selecionar" e a palavra, "cancelar", "desfazer"), retirar os pouco usados e tratar como texto o que leva artigo.
 3. **PRs.** As de número 1 a 14 estão abertas no repositório original. Mais 15 recursos estão prontos em seus ramos, sem PR.
-4. **Juntar com a estação,** que tem mudanças locais na IA e na edição de texto.
+4. **Juntar com a estação,** que estava em `aa4eeea` com mudanças locais na IA e na edição de texto. Ao atualizar lá:
+   - guardar as mudanças locais num commit antes do merge; não descartar nada;
+   - instalar `onnxruntime==1.32.0` e copiar o modelo de pontuação, que não está no repositório. Sem eles o programa
+     funciona, só não pontua sozinho;
+   - ler [CLAUDE.md](CLAUDE.md) e rodar os testes.
 
 ## Falta testar com voz real
 
