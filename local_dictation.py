@@ -5,7 +5,8 @@ El modelo puntúa solo, empieza siempre con mayúscula y no conoce las cifras ni
   - si no la dijo, quedan sus comas, pero no el punto final: lo pone en cada pausa, también a mitad de una frase. Si toca,
     lo escribe natural_punctuation.py al empezar la frase siguiente;
   - la mayúscula del principio la decide dictation.py, que sabe qué hay escrito antes;
-  - "vinte e cinco de março" pasa a "25 de março", y "enviá lo" a "enviá-lo".
+  - "vinte e cinco de março" pasa a "25 de março", y "enviá lo" a "enviá-lo";
+  - "novaempresa ponto com ponto br" pasa a "novaempresa.com.br".
 """
 import re
 
@@ -152,6 +153,19 @@ def _bare(text):
     return " ".join(re.sub(r"[.,?!]", " ", text).split())
 
 
+# "cheguei a esse ponto com ele" no es una dirección: tiene que acabar ahí, o seguir con el país
+_ADDRESS = {"pt": r"\b(?!(?:[ao]s?|ao|aos|um|uns|no|do|neste|nesse|naquele|deste|desse|este|esse|aquele|que|outro|mesmo|certo|e|de|em|ponto)\b)([\w-]{2,}),? ponto,? "
+                  r"(com|org|net|gov|edu)(?:,? ponto,? (br|pt)\b|(?=\W*\Z|[,;.?!]))",
+            "es": r"\b(?!(?:el|los|un|unos|al|del|este|ese|aquel|qué|que|otro|mismo|cierto|y|de|en|punto)\b)([\w-]{2,}),? punto,? (com|org|net|gob|edu)(?:,? punto,? (es|mx|ar)\b|(?=\W*\Z|[,;.?!]))"}
+
+
+def with_addresses(text, language):
+    def join(found):
+        return ".".join(part.lower() for part in found.groups() if part)
+    rule = _ADDRESS.get(language[:2])
+    return re.sub(rule, join, text, flags=re.I) if rule else text
+
+
 def says_the_signs(text, rules, literal="literal"):
     """¿La persona dijo la puntuación, además de las palabras?"""
     return dictation.has_orders(_bare(text), rules, literal)
@@ -167,7 +181,7 @@ def _not_the_coast(text, rules, literal):
 
 
 def as_dictated(text, rules, language, literal="literal"):
-    text = _not_the_coast(" ".join(text.split()), rules, literal)
+    text = with_addresses(_not_the_coast(" ".join(text.split()), rules, literal), language)
     if says_the_signs(text, rules, literal):
         text = _bare(text)
     else:

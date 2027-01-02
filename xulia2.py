@@ -39,6 +39,7 @@ except Exception:
 import traceback
 import unicodedata
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from status_panel import (FAILURES, StatusPanel, PanelState, accent_glyph, mode_from_state, panel_enabled, texts_for,
                           AMARILLO as PANEL_AMARILLO, BLANCO as PANEL_BLANCO)
 import webbrowser
@@ -1746,6 +1747,28 @@ class VoiceControlAssistant:
         sides = None if in_google_docs() else _in_time(lambda: Document().sides(), 0.4)
         return sides is not None and not sides[2].strip()
 
+    NAMES_SECONDS = 2.0     # lo que se espera por un nombre o una sigla; después se queda lo que se entendió aquí
+    _names = ThreadPoolExecutor(3)
+
+    def _google_hears(self, words, audio, data, result):
+        """Lo que entiende Google alrededor de esas palabras: de cada trozo, a la vez. Del resto de la frase no se le manda nada."""
+        if time.time() < self._google_down_until:
+            return
+        parts = []
+        if result is not None:
+            from natural_punctuation import pieces, words_of
+            parts = pieces(words_of(result), words, len(data) / 2 / local_commands.RATE)
+        sounds = [sr.AudioData(data[2 * int(start * local_commands.RATE):2 * int(end * local_commands.RATE)], local_commands.RATE, 2) for start, end in parts]
+        limit = time.monotonic() + (self.NAMES_SECONDS if sounds else self.GOOGLE_TIMEOUT)
+        for answer in [self._names.submit(self._recognize_audio, sound) for sound in sounds or [audio]]:
+            try:
+                engine, text = answer.result(timeout=max(0, limit - time.monotonic()))
+            except Exception as exc:
+                print("Dictado local: un nombre quedó sin consultar:", type(exc).__name__)
+                continue
+            if engine == 'google' and text:
+                yield text
+
     def _write_down(self, audio):
         """Lo dictado, reconocido en el equipo; None si aquí no se puede o no se entendió nada."""
         writer = self._writer
@@ -1787,9 +1810,10 @@ class VoiceControlAssistant:
                 heard = marked.text + (marked.end if marked.end in ("?", "!") else "")
         text = local_dictation.as_dictated(heard, rules, self.language, literal)
         text, unknown = spelling.corrected(text, self.language)
-        if unknown:     # casi siempre un nombre extranjero: "Vinafzepp". De Google se toma solo esa palabra
-            engine, other = self._recognize_audio(audio) if time.time() >= self._google_down_until else ('', '')
-            text = spelling.patched(text, unknown, other) if engine == 'google' and other else text
+        asked = spelling.doubtful(text, unknown, self.language)     # casi siempre un nombre extranjero o una sigla
+        for other in self._google_hears(asked, audio, data, result) if asked else ():
+            text = spelling.patched(text, unknown, other, self.language, asked)
+        text = spelling.with_acronyms(text, self.language)
         if marked is not None and local_dictation.says_the_signs(text, rules, literal):
             # se oyó "ponto de ixclamação" y ya está corregido: el signo lo dijo la persona, y manda
             marked, text = None, local_dictation.as_dictated(text, rules, self.language, literal)

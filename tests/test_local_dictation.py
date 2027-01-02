@@ -8,6 +8,7 @@ sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 import dictation  # noqa: E402
 from dictation import INTRO  # noqa: E402
+import local_dictation  # noqa: E402
 from local_dictation import as_dictated, with_digits  # noqa: E402
 from tests.test_dictation import ES, PT  # noqa: E402
 
@@ -74,6 +75,15 @@ class AsDictated(unittest.TestCase):
         for said, written in (("veinticinco de marzo de dos mil veintiséis", "25 de marzo de 2026"), ("treinta y cinco por ciento", "35%"),
                               ("tres cajas", "tres cajas"), ("ciento veinte", "120")):
             self.assertEqual(with_digits(said, "es-ES"), written)
+
+    def test_addresses(self):
+        for heard, written in (("entre em Novaempresa, ponto com, ponto br.", "entre em novaempresa.com.br."), ("no site fulano Ponto Com", "no site fulano.com"),
+                               ("veja fulano ponto org, que é bom", "veja fulano.org, que é bom")):
+            self.assertEqual(local_dictation.with_addresses(heard, "pt-BR"), written)
+        for text in ("cheguei a um ponto com vista para o mar", "cheguei ao ponto com", "parei nesse ponto com", "parei nesse ponto, com medo", "o ponto com mais gente", "fulano chegou nesse ponto com ele"):
+            self.assertEqual(local_dictation.with_addresses(text, "pt-BR"), text)
+        self.assertEqual(local_dictation.with_addresses("mira fulano punto com punto ar", "es-ES"), "mira fulano.com.ar")
+        self.assertEqual(as_dictated("Entre em Novaempresa, ponto com.", PT, "pt-BR"), "entre em novaempresa.com")
 
     def test_hyphens(self):
         self.check((("Preciso enviá lo e buscá la na quinta feira.", "Preciso enviá-lo e buscá-la na quinta-feira"),
