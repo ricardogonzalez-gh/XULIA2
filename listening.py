@@ -14,6 +14,7 @@ no sirve: con 0,5 s se cortaba una de cada ocho frases de prueba (las dictadas, 
 
 Sin ventanas ni micrófono: todo se prueba con audio de archivo (tests/test_listening.py).
 """
+import array
 import audioop
 import collections
 import http.client
@@ -39,18 +40,33 @@ class VoiceDetector:
     """¿Hay una voz humana en este trozo de audio? Lo decide una red neuronal pequeña (Silero VAD), sin Internet.
 
     El volumen no basta para saberlo: depende del micrófono, de la distancia y del ruido de cada sitio. Con la voz
-    casi a la altura del ruido, por volumen llega entera la mitad de las frases; así, más de nueve de cada diez."""
+    casi a la altura del ruido, por volumen llega entera la mitad de las frases; así, más de nueve de cada diez.
+
+    La red recuerda lo que va oyendo, y con un ruido fuerte y seguido ese recuerdo puede hundirse: deja de reconocer
+    cualquier voz, también una el doble de fuerte, y no vuelve sola. Por eso son dos, que empiezan de cero por turnos
+    (la recién empezada tarda un poco en oír bien), y se les quitan los graves, donde está el zumbido y no la voz."""
 
     START = KEEP = 0.3          # probabilidad de voz para que empiece una frase y para que siga
     START_CHUNKS = 2            # trozos seguidos con voz: uno solo es un golpe o un clic
     RATE = 16000                # la que la red entiende
+    RENEW = 8.0                 # s que recuerda cada red
+    PAUSE = 0.2                 # s sin voz para poder empezar de cero: nunca en medio de una palabra
+    BASS = 100                  # Hz: por debajo no hay nada que sirva para reconocer una voz
 
     def __init__(self, sample_rate, sample_width, chunk):
         self.rate, self.width = sample_rate, sample_width
-        self._network = SileroVoiceActivityDetector()
-        self._block = self._network.chunk_bytes()
+        self._networks = [SileroVoiceActivityDetector() for _ in range(2)]
+        self._block = self._networks[0].chunk_bytes()
+        seconds = self._block / 2 / self.RATE
+        self._renew, self._pause = int(self.RENEW / seconds), math.ceil(self.PAUSE / seconds)
+        self._age = [0, self._renew // 2]   # trozos desde que cada una empezó de cero
+        self._runs, self._silence = [0, 0], [0, 0]
+        k = math.tan(math.pi * self.BASS / self.RATE)   # filtro paso alto de Butterworth, de orden 2
+        whole = 1 + math.sqrt(2) * k + k * k
+        self._filter = 1 / whole, 2 * (k * k - 1) / whole, (1 - math.sqrt(2) * k + k * k) / whole
+        self._before = 0.0, 0.0
         self._audio, self._resampling = b"", None
-        self._run = 0
+        self._run = 0               # trozos seguidos con voz, según la red que más oye
 
     def voiced(self, chunk, speaking):
         if self.width != 2:
@@ -60,9 +76,30 @@ class VoiceDetector:
         self._audio += chunk
         while len(self._audio) >= self._block:
             block, self._audio = self._audio[:self._block], self._audio[self._block:]
-            voice = self._network.process_chunk(block) >= (self.KEEP if speaking else self.START)
-            self._run = self._run + 1 if voice else 0
+            self._listen(self._without_bass(block), self.KEEP if speaking else self.START)
         return self._run >= self.START_CHUNKS
+
+    def _listen(self, samples, enough):
+        for i, network in enumerate(self._networks):
+            voice = network.process_samples(samples) >= enough
+            self._runs[i], self._silence[i] = (self._runs[i] + 1, 0) if voice else (0, self._silence[i] + 1)
+            self._age[i] += 1
+            if self._age[i] >= self._renew and self._silence[i] >= self._pause and self._age[i - 1] >= self._renew // 4:
+                network.reset()
+                self._age[i] = 0
+        self._run = max(self._runs)
+
+    def _without_bass(self, block):
+        gain, a1, a2 = self._filter
+        z1, z2 = self._before
+        samples = []
+        for sample in array.array('h', block):
+            x = sample * gain / 32767
+            y = x + z1
+            z1, z2 = z2 - 2 * x - a1 * y, x - a2 * y
+            samples.append(y)
+        self._before = z1, z2
+        return samples
 
 
 class PhraseDetector:
