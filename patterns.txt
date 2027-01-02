@@ -338,7 +338,7 @@ open_app=\b(abrir|iniciar|inicia|executar|ejecutar|abrir programa|abrir aplicaci
 \bdos\s+puntos\b => :
 \bpunto\s+(?:final|y\s+seguido)\b => .
 # "punto" a secas, solo al final y si no es la palabra: "ese es el punto", "a punto", "punto de vista"
-(?<!\bel )(?<!\bun )(?<!\bal )(?<!\bdel )(?<!\ben )(?<!\ba )(?<!\bqué )(?<!\bcierto )(?<!\bmismo )(?<!\bese )(?<!\beste )(?<!\baquel )(?<!\bpor )(?<!\bsu )(?<!\bmi )\bpunto\b(?=\s*$) => .
+(?<!\bel )(?<!\bun )(?<!\bal )(?<!\bdel )(?<!\ben )(?<!\ba )(?<!\bqué )(?<!\bcierto )(?<!\bmismo )(?<!\bese )(?<!\beste )(?<!\baquel )(?<!\bpor )(?<!\bsu )(?<!\bmi )\bpunto\b(?=\s*$|\s+(?:nueva\s+l[íi]nea|nuevo\s+p[áa]rrafo|p[áa]rrafo\s+nuevo)\s*$) => .
 \bpuntos\s+suspensivos\b => ...
 \babrir\s+(?:signo\s+de\s+)?interrogaci[óo]n\b => ¿
 \b(?:(?:cerrar\s+)?(?:signo\s+de\s+)?interrogaci[óo]n|cerrar\s+interrogaci[óo]n)(?=\s*$|\s+abrir\b)|\bcerrar\s+interrogaci[óo]n\b => ?
