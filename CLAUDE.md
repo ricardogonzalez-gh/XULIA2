@@ -44,6 +44,16 @@ Comentários de código, commits dos recursos e PRs são em espanhol, em tom té
 - **O detector de voz pode ficar surdo.** A rede (Silero) guarda memória do que ouve. Com um zumbido forte e constante ela
   deixa de reconhecer qualquer voz, sem erro, e não volta sozinha. Por isso são duas, reiniciadas em turnos, e sem os graves.
   Reiniciar uma só, a cada segundo de silêncio, piora: a recém-iniciada demora a ouvir bem.
+  Confirmado em 02/01/2027 com voz real: seis minutos e meio de ditado com ruído, sem ficar surdo.
+- **Siglas e nomes estrangeiros** o modelo local não conhece: escreve o que soa. O que denuncia o erro é a forma da palavra
+  (sem vogais, ou curta e terminada em "p", "b", "t"...), não uma lista. Ao Google vai só o pedaço de áudio da palavra
+  duvidosa: mandar a frase inteira era a causa da demora nas frases longas.
+- **O corretor do Windows cala quando a palavra existe,** e esse é o erro mais comum do ditado. As sugestões que soam igual
+  saem de trocar letras e acentos e conferir se a palavra existe.
+- **Texto ditado por cima de uma seleção grande apaga tudo.** Acima de 200 letras o programa pergunta. Toda proteção tem
+  saída: quem continua ditando solta a seleção e não perde nenhuma frase.
+- **O cartão de correção** segue o da 1.5: palavra grande, trocar por, onde aparece, e cada comando com o efeito ao lado.
+  Só mostra o que vale naquele momento; um teste confere que toda frase ensinada é mesmo um comando.
 - **Microfone aberto não quer dizer microfone que ouve.** Há três falhas diferentes: a leitura trava, chegam só zeros, ou
   chega som e o detector não reconhece voz. As duas primeiras têm vigia; a terceira ainda não avisa no painel.
 - **Medir em textos e gravações que não entraram no ajuste.** Nos mesmos textos o resultado sempre parece melhor.
