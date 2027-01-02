@@ -49,13 +49,13 @@ motor_comandos=^\s*reconhecimento\s+(?:(?P<local>local)|(?P<sapi>microsoft)|(?P<
 motor_dictado=^\s*ditado\s+(?:(?P<local>local)|(?P<google>google))\s*$
 
 dictation_off=\b(sair(?: do| de)?(?: modo(?: de)?)? ditado|terminar(?: o)? ditado|fim(?: do| de)? ditado|parar(?: o)? ditado|cancelar(?: o)? ditado)\b|^\s*(?:sa[íi]da\s+(?:d[oe]\s+)?ditad[oa]|cancelar\s+(?:digitado|agitada|resultado)|celular\s+ditado|cancela(?:\s+o)?\s+ditado)\s*$
-dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$
+dictation_on=\bmodo(?: de)? ditado\b|^\s*ditado(?:\s+portugu[eê]s)?\s*$|^\s*(?:modo|m[óo]dulo)\s+(?:ditado|agitad[oa]|digitad[oa]|editado|de\s+dado|de\s+tado|de\s+talho)\s*$
 grid_show=\b(mostrar grade|mostrar gr[áa]tis|abrir grade|mostrar grelha)\b|^\s*(?:grade)\s*$
 grid_hide=\b(ocultar grade|fechar grade|ocultar grelha)\b
 buttons_show=(?:\b(?:mostrar bot[oõ]es|exibir bot[oõ]es|buttons show|show buttons)\b|^\s*bot[oõ]es\s*$)
 hide_help=^\s*(?:ocultar|fechar)(?: a)? ajuda\s*$
 help=^\s*(?:ajuda|comandos|mostrar comandos|lista de comandos|mostrar(?: a)? ajuda|o que (?:eu )?posso dizer)\s*$
-correct_last=^\s*(?:corrigir|apagar|excluir)(?: a)? última frase\s*$|^\s*riscar? isso\s*$
+correct_last=^\s*(?:corrigir|apagar|excluir)(?: a)? última frase\s*$|^\s*riscar? isso(?:\s+(?P<count>\d{1,2}|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez)\s+vezes)?\s*$
 correct_word=\bcorrigir\s+palavra\s+(\d{1,2}|zero|um|uma|dois|duas|três|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|catorze|quatorze|quinze|dezesseis|dezasseis|dezessete|dezassete|dezoito|dezenove|dezanove|vinte(?:\s+e\s+(?:um|dois|três|tres|quatro|cinco|seis|sete|oito|nove))?|trinta)\b
 raton_pulsar_derecho=\b(?:mouse\s+pressionar\s+(?:bot[aã]o\s+)?direito|clique\s+direito)\b|^\s*bot[aã]o\s+direito\s*$
 raton_pulsar_izquierdo=\b(?:mouse\s+pressionar\s+(?:bot[aã]o\s+)?esquerdo|clique\s+esquerdo)\b
@@ -80,7 +80,7 @@ enter=\b(enter|intro|entrar)\b|^\s*(?:confirmar|inter|ender)\s*$
 tab=\b(tabulador|tab|tabi|tablet)\b
 escape=\b(escape|esc)\b
 menu_contexto=^\s*(?:abrir\s+)?(?:o\s+)?menu\s+(?:d[eo]\s+contexto|contextual)\s*$
-borrarpalabra=\bapagar\s+palavra(?!\s+(?:anterior|seguinte|pr[óo]xima))\b
+borrarpalabra=\b(?:apagar|excluir)\s+palavra(?!\s+(?:anterior|seguinte|pr[óo]xima))\b
 borraranteriorpalabra=\b(apagar\s+palavra\s+anterior|apagar\s+anterior\s+palavra)\b
 borrarsiguientepalabra=\b(apagar\s+palavra\s+seguinte|apagar\s+pr[óo]xima\s+palavra)\b|^\s*(?:suprimir\s+palavra)\s*$
 borrarlinea=\bapagar\s+linha\b
@@ -324,14 +324,15 @@ open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 # Dictado: <lo que se dice> => <lo que se escribe> (ver dictation.py). Se aplica la que empieza antes y, si empatan, la más larga.
 # {intro} pulsa la tecla; {solo} exige que la frase sean solo órdenes;
 # {mayúscula} es para la palabra siguiente.
-\bv[íi]rgula\b => ,
-\bponto\s+e\s+v[íi]rgula\b => ;
-\bdois\s+pontos\b => :
-\bponto\s+final\b => .
+# Detrás de un artículo es la palabra, no el signo: "falta a vírgula", "um ponto final"
+(?<!\ba )(?<!\bà )(?<!\bda )(?<!\bna )(?<!\buma )(?<!\bessa )(?<!\besta )(?<!\bdessa )(?<!\bdesta )(?<!\bnessa )(?<!\bnesta )(?<!\bcada )(?<!\bpela )(?<!\bde )\bv[íi]rgula\b => ,
+(?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+e\s+v[íi]rgula\b => ;
+(?<!\bos )(?<!\bdos )(?<!\bnos )(?<!\baos )(?<!\buns )(?<!\besses )(?<!\bestes )(?<!\bem )(?<!\bde )(?<!\bentre )(?<!\bpor )(?<!\bcom )\bdois\s+pontos\b => :
+(?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+final\b => .
 # "ponto" a secas, solo al final y si no es la palabra: "esse é o ponto", "nesse ponto", "ponto de vista"
 (?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bat[ée] certo )(?<!\bum certo )(?<!\bem certo )(?<!\bde certo )(?<!\ba certo )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
-\bponto\s+(?:d?e\s+)?interroga[çc][ãa]o\b => ?
-\bponto\s+(?:d?e\s+)?exclama[çc][ãa]o\b => !
+(?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+(?:d?e\s+)?interroga[çc][ãa]o\b => ?
+(?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+(?:d?e\s+)?exclama[çc][ãa]o\b => !
 \bretic[êe]ncias\b => ...
 \babr(?:ir|[ea])\s+par[êe]nteses?\b => (
 \bfech(?:ar|[ea])\s+par[êe]nteses?\b => )

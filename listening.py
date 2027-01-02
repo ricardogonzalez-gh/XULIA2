@@ -14,6 +14,7 @@ no sirve: con 0,5 s se cortaba una de cada ocho frases de prueba (las dictadas, 
 
 Sin ventanas ni micrófono: todo se prueba con audio de archivo (tests/test_listening.py).
 """
+import array
 import audioop
 import collections
 import http.client
@@ -39,18 +40,33 @@ class VoiceDetector:
     """¿Hay una voz humana en este trozo de audio? Lo decide una red neuronal pequeña (Silero VAD), sin Internet.
 
     El volumen no basta para saberlo: depende del micrófono, de la distancia y del ruido de cada sitio. Con la voz
-    casi a la altura del ruido, por volumen llega entera la mitad de las frases; así, más de nueve de cada diez."""
+    casi a la altura del ruido, por volumen llega entera la mitad de las frases; así, más de nueve de cada diez.
+
+    La red recuerda lo que va oyendo, y con un ruido fuerte y seguido ese recuerdo puede hundirse: deja de reconocer
+    cualquier voz, también una el doble de fuerte, y no vuelve sola. Por eso son dos, que empiezan de cero por turnos
+    (la recién empezada tarda un poco en oír bien), y se les quitan los graves, donde está el zumbido y no la voz."""
 
     START = KEEP = 0.3          # probabilidad de voz para que empiece una frase y para que siga
     START_CHUNKS = 2            # trozos seguidos con voz: uno solo es un golpe o un clic
     RATE = 16000                # la que la red entiende
+    RENEW = 8.0                 # s que recuerda cada red
+    PAUSE = 0.2                 # s sin voz para poder empezar de cero: nunca en medio de una palabra
+    BASS = 100                  # Hz: por debajo no hay nada que sirva para reconocer una voz
 
     def __init__(self, sample_rate, sample_width, chunk):
         self.rate, self.width = sample_rate, sample_width
-        self._network = SileroVoiceActivityDetector()
-        self._block = self._network.chunk_bytes()
+        self._networks = [SileroVoiceActivityDetector() for _ in range(2)]
+        self._block = self._networks[0].chunk_bytes()
+        seconds = self._block / 2 / self.RATE
+        self._renew, self._pause = int(self.RENEW / seconds), math.ceil(self.PAUSE / seconds)
+        self._age = [0, self._renew // 2]   # trozos desde que cada una empezó de cero
+        self._runs, self._silence = [0, 0], [0, 0]
+        k = math.tan(math.pi * self.BASS / self.RATE)   # filtro paso alto de Butterworth, de orden 2
+        whole = 1 + math.sqrt(2) * k + k * k
+        self._filter = 1 / whole, 2 * (k * k - 1) / whole, (1 - math.sqrt(2) * k + k * k) / whole
+        self._before = 0.0, 0.0
         self._audio, self._resampling = b"", None
-        self._run = 0
+        self._run = 0               # trozos seguidos con voz, según la red que más oye
         self._background = None     # el nivel cuando nadie habla
         self.loudness = 0.0         # veces el fondo: lo fuerte que llega la voz, solo para el anillo del panel
 
@@ -63,12 +79,33 @@ class VoiceDetector:
         self._audio += chunk
         while len(self._audio) >= self._block:
             block, self._audio = self._audio[:self._block], self._audio[self._block:]
-            voice = self._network.process_chunk(block) >= (self.KEEP if speaking else self.START)
-            self._run = self._run + 1 if voice else 0
+            self._listen(self._without_bass(block), self.KEEP if speaking else self.START)
         if not speaking and not self._run:
             self._background = level if self._background is None else 0.95 * self._background + 0.05 * level
         self.loudness = level / max(self._background or level, PhraseDetector.MIN_LEVEL)
         return self._run >= self.START_CHUNKS
+
+    def _listen(self, samples, enough):
+        for i, network in enumerate(self._networks):
+            voice = network.process_samples(samples) >= enough
+            self._runs[i], self._silence[i] = (self._runs[i] + 1, 0) if voice else (0, self._silence[i] + 1)
+            self._age[i] += 1
+            if self._age[i] >= self._renew and self._silence[i] >= self._pause and self._age[i - 1] >= self._renew // 4:
+                network.reset()
+                self._age[i] = 0
+        self._run = max(self._runs)
+
+    def _without_bass(self, block):
+        gain, a1, a2 = self._filter
+        z1, z2 = self._before
+        samples = []
+        for sample in array.array('h', block):
+            x = sample * gain / 32767
+            y = x + z1
+            z1, z2 = z2 - 2 * x - a1 * y, x - a2 * y
+            samples.append(y)
+        self._before = z1, z2
+        return samples
 
 
 class PhraseDetector:
@@ -166,6 +203,10 @@ class PhraseListener:
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='reconoce')
         self._hearing = self._last = None
         self._detector = None
+        # para MicrophoneWatch
+        self.beats = 0          # sube con cada trozo leído, y también en pausa: si se para, la lectura se quedó colgada
+        self.heard = 0          # trozos con algún sonido
+        self.mute = 0.0         # s seguidos en los que el micrófono solo entregó ceros
 
     def now(self):
         """(None | 'hearing' | 'thinking', nivel de la voz de 0 a 1), para que el panel muestre que la voz llegó."""
@@ -184,15 +225,21 @@ class PhraseListener:
         before = max(1, int(math.ceil(self.BEFORE / seconds)))
         frames, speaking = collections.deque(maxlen=before), False
         voice = silence = 0
-        asked = None
+        asked, self.mute = None, 0.0
         while keep_going():
+            self.beats += 1
             if paused():
+                self.mute = 0.0
                 frames, speaking, asked, self._hearing = collections.deque(maxlen=before), False, None, None
                 time.sleep(0.2)
                 continue
             chunk = source.stream.read(source.CHUNK)
             if not chunk:
                 return
+            if audioop.max(chunk, source.SAMPLE_WIDTH) <= 1:    # ni en un cuarto callado hay ceros seguidos
+                self.mute += seconds
+            else:
+                self.mute, self.heard = 0.0, self.heard + 1
             voiced = detector.voiced(chunk, speaking)
             frames.append(chunk)
             if not speaking:
@@ -234,6 +281,47 @@ class PhraseListener:
                 quiet >= self.END_IF_COMPLETE or not self._may_go_on(future.result()))
         except Exception:
             return False    # el error lo verá quien recoja la frase
+
+
+class MicrophoneWatch:
+    """¿Dejó de oír un micrófono que sigue abierto? Pasa si está silenciado, al volver de una suspensión o al cambiar de
+    auriculares: no da ningún error, y la persona habla sin saber que nadie la oye.
+
+    Se le pregunta una vez por segundo, y cuenta preguntas en vez de mirar la hora: tras una suspensión el reloj da un
+    salto, y el micrófono necesita un rato para volver."""
+
+    STUCK = 15          # preguntas sin que se haya leído nada
+    MUTE = 30           # s de ceros
+    PATIENCE = 300      # s de ceros, en un micrófono que ya volvió solo: los hay que callan del todo entre frases
+    TELL = 10           # preguntas tras volver a abrirlo sin oír nada: hay que avisar
+    AGAIN = 60          # preguntas entre un intento y el siguiente
+
+    def __init__(self):
+        self.lost = False       # ya se avisó
+        self.stuck = False      # ni siquiera se lee: con ceros puede ser solo un micrófono que calla del todo
+        self._beats = self._heard = self._tried = None      # _tried: preguntas desde que se volvió a abrir
+        self._still, self._limit = 0, self.MUTE
+
+    def look(self, beats, heard, mute):
+        """None, o lo que hay que hacer: 'reopen', 'lost' (avisar) o 'back' (volvió a oír)."""
+        moved, sound = beats != self._beats, heard != self._heard
+        self._beats, self._heard = beats, heard
+        self._still = 0 if moved else self._still + 1
+        if sound:
+            if self._tried is not None and self._tried > self.TELL:
+                self._limit = self.PATIENCE
+            back, self.lost, self._tried = self.lost, False, None
+            return 'back' if back else None
+        if self._tried is None:
+            if self._still < self.STUCK and mute < self._limit:
+                return None
+            self._still = self._tried = 0
+            return 'reopen'
+        self._tried += 1
+        if self._tried == self.TELL:
+            self.lost, self.stuck = True, self._still >= self.TELL
+            return 'lost'
+        return 'reopen' if self._tried % self.AGAIN == 0 else None
 
 
 class GoogleSpeech:

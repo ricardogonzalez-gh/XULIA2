@@ -79,14 +79,29 @@ def exists(word, language):
         return True
 
 
+def _suggested(word, language):
+    """Lo que el corrector pondría en su lugar, de más a menos probable."""
+    strings, got = _checker(language).Suggest(word), ctypes.c_ulong()
+    while True:
+        found = ctypes.c_void_p()
+        strings.Next(1, ctypes.byref(found), ctypes.byref(got))
+        if not got.value or not found.value:
+            return
+        text = ctypes.wstring_at(found.value)
+        ctypes.windll.ole32.CoTaskMemFree(found)
+        yield text
+
+
+def suggestions(word, language):
+    """Lo mismo, en una lista; vacía si no hay corrector."""
+    try:
+        return list(_suggested(word, language)) if _checker(language) is not None else []
+    except Exception:
+        return []
+
+
 def _first_suggestion(word, language):
-    strings, found, got = _checker(language).Suggest(word), ctypes.c_void_p(), ctypes.c_ulong()
-    strings.Next(1, ctypes.byref(found), ctypes.byref(got))
-    if not got.value or not found.value:
-        return ""
-    text = ctypes.wstring_at(found.value)
-    ctypes.windll.ole32.CoTaskMemFree(found)
-    return text
+    return next(_suggested(word, language), "")
 
 
 def _same_sound(word, language):

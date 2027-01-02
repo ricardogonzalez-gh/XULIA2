@@ -14,7 +14,7 @@ FORGET = 1800       # s sin decir nada tras los que se cierra solo; el texto se 
 
 _DONE = {'pronto', 'terminei', 'acabei', 'e isso', 'e so isso', 'pode escrever', 'fim da mensagem', 'listo', 'termine', 'ya esta', 'eso es todo',
          'puedes escribir', 'fin del mensaje'}
-_UNDO = {'risca isso', 'riscar isso', 'apaga isso', 'apagar isso', 'apagar ultima frase', 'tacha eso', 'borra eso', 'borrar ultima frase'}
+_UNDO = {'risca isso', 'riscar isso', 'apaga isso', 'apagar isso', 'apagar ultima frase', 'apagar a ultima frase', 'corrigir ultima frase', 'excluir ultima frase', 'tacha eso', 'borra eso', 'borrar ultima frase'}
 _CANCEL = {'cancelar', 'cancela', 'cancelar mensagem', 'cancelar a mensagem', 'cancelar mensaje', 'cancelar el mensaje'}
 _MORE = {'quero ditar', 'vou ditar', 'quero falar', 'quero falar mais', 'continuar', 'continuar ditando', 'quiero dictar', 'voy a dictar',
          'quiero hablar mas', 'seguir dictando'}

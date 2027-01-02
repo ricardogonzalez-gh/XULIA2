@@ -145,6 +145,9 @@ def with_digits(text, language):
     return "".join(result)
 
 
+_BEFORE_A_NOUN = "o do no ao um pelo este esse nosso todo de el del al un nuestro".split()
+
+
 def _bare(text):
     return " ".join(re.sub(r"[.,?!]", " ", text).split())
 
@@ -154,8 +157,17 @@ def says_the_signs(text, rules, literal="literal"):
     return dictation.has_orders(_bare(text), rules, literal)
 
 
+def _not_the_coast(text, rules, literal):
+    """"litoral vírgula" es "literal vírgula", salvo que delante haya un artículo: "no litoral, ..."."""
+    def word(found):
+        before = text[:found.start()].split()
+        signs = any(pattern.match(text, found.end()) for pattern, _ in rules)
+        return literal + " " if signs and (not before or before[-1].lower() not in _BEFORE_A_NOUN) else found.group()
+    return re.sub(r"\blitoral[ ,]+", word, text, flags=re.I) if literal == "literal" else text
+
+
 def as_dictated(text, rules, language, literal="literal"):
-    text = " ".join(text.split())
+    text = _not_the_coast(" ".join(text.split()), rules, literal)
     if says_the_signs(text, rules, literal):
         text = _bare(text)
     else:

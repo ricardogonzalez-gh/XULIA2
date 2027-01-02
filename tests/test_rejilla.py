@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 
 import xulia2
+from tests.test_everyday import nothing_marked  # noqa: E402
 
 
 def make_assistant():
@@ -28,7 +29,7 @@ def make_assistant():
     assistant.dictation_mode = assistant.spell_mode = assistant.button_mode = False
     assistant.pending_accent = assistant._pending_repeat = assistant.mouse_direction = assistant.icon = None
     assistant._scroller = mock.Mock(direction=None)
-    assistant.grid = xulia2.GridOverlay()
+    assistant.grid, assistant._words = xulia2.GridOverlay(), nothing_marked('es-ES')
     assistant.grid.configure_tk(Queue(), lambda: None)
     assistant.messages, assistant.moves, assistant.written = [], [], []
     assistant.notify = lambda message, toast=True, failed=None: assistant.messages.append(message)

@@ -1,52 +1,46 @@
-"""La puntuación que se oye: puntos, comas e interrogaciones de quien dicta hablando con naturalidad, sin decirlas.
+"""Los puntos, las comas y las interrogaciones de quien dicta hablando con naturalidad, sin decirlos.
 
-El modelo del equipo puntúa por la entonación, pero no se le puede creer tal cual: en cada pausa pone un punto, también a
-mitad de una frase, y en un texto seguido casi todos los puntos se le vuelven comas. Lo que sí hace bien, y es lo que se
-aprovecha aquí:
-  - oído el final de una frase junto con el comienzo de la siguiente, distingue si la pausa era a mitad de la oración: ahí
-    no pone nada. Por eso el punto no se escribe al callarse, sino al empezar la frase siguiente;
-  - oída cada oración por separado, distingue la pregunta de la afirmación;
-  - con las pausas más largas de lo que fueron, encuentra más finales. Se alargan en el audio, no hay que esperarlas.
+El modelo que reconoce la voz ya puntúa, pero solo por la entonación: en cada pausa pone un punto, también a mitad de una
+frase. Aquí decide otro, que lee las palabras (un BERT entrenado para puntuar textos), y lo que opina se junta con lo que
+se oyó: cuánto duró la pausa y qué signo puso el primero. Cuánto pesa cada cosa no está escrito a mano: se ajustó con
+muchas voces y frases, y viene con el modelo.
 
-Oír tres veces la frase tardaría el triple; se hace a la vez, y casi todo cabe en el silencio con el que termina.
-Todo se hace con el audio en memoria; aquí no se guarda ni se envía nada.
+El signo entre dos frases se decide al empezar la segunda, cuando ya se sabe cómo sigue. La interrogación se pone al
+momento, y si lo que sigue la desmiente, se cambia.
+
+El modelo se busca en `puntuacion`, dentro de la carpeta del que reconoce la voz:
+  model.onnx   el BERT: de las palabras en minúscula y sin signos, la probabilidad de cada signo tras cada una
+  vocab.txt    sus trozos de palabra
+  pesos.json   {"signs": el signo de cada salida, "between": los pesos entre dos palabras, "last": los de la última}
+Sin él, los signos hay que decirlos. Todo se hace en memoria: aquí no se guarda ni se envía nada.
 """
+import json
+import os
 import re
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 
 RATE = 16000
 SHORTEST_PAUSE = 0.12       # s: menos es la oclusión de una consonante
-STRETCHED = 1.0             # s: lo que pasa a durar una pausa más corta
-LONG_PAUSE = 0.45           # s: de aquí en adelante, una coma del modelo suele ser un punto
-TAIL, HEAD = 5.0, 3.0       # s de la frase anterior y de la nueva que se oyen juntas
-SHORTEST_SENTENCE = 3       # palabras
+LONG_PAUSE = 0.45           # s
 VOICE = 0.3
-WAIT = 1.2                  # s que se espera por la puntuación desde que se saben las palabras; en un equipo lento, sin ella
+CONTEXT = 60                # palabras de antes que se leen con la frase nueva
+SIGNS = ("", ",", ".", "?")     # lo que se decide, en el orden de los pesos
+SURE = 0.5                  # para poner la interrogación sin esperar a lo que sigue
 
-# lo que sigue a una coma, no a un punto; y lo que no puede ser la última palabra de una oración
-_JOINS = {"pt": "e mas ou porque pois que então porém nem para pra de do da dos das em no na nos nas com sem até ao aos à às cujo cuja",
-          "es": "y e pero o u porque pues que entonces ni para de del en con sin hasta al cuyo cuya"}
-_NOT_LAST = {"pt": "e mas ou porque que o a os as um uma de do da dos das em no na nos nas com sem para pra por ao aos à às se meu minha seu sua muito",
-             "es": "y e pero o u porque que el la los las un una de del en con sin para por al se mi mis su sus muy"}
-
-# con mayúscula en medio de lo dicho, no son un nombre: el modelo oyó que ahí empieza otra oración
-_OPENS = {"pt": "a o as os um uma eu ele ela você vocês nós eles elas isso isto esse essa este esta já não se quem quando como onde mas depois "
-                "agora ontem hoje amanhã vamos vou acho pode podemos preciso também então por para em no na",
-          "es": "el la los las un una yo él ella tú usted ustedes nosotros ellos ellas eso esto ese esa este esta ya no si quién quien cuando "
-                "cuándo como cómo donde dónde pero después ahora ayer hoy mañana vamos voy creo puede podemos necesito también entonces por para en"}
-# empieza así y es pregunta, aunque se diga sin entonación
-_ASKS = {"pt": r"(qual|quais|cadê|por que|será que|quanto custa|quantos|quantas)\b", "es": r"(cuál|cuáles|por qué|cuánto cuesta|cuántos|cuántas)\b"}
+# el modelo casi nunca pone "!": una exclamación por lo que dice, y solo si no dice nada más
+_EXCLAIMS = {"pt": r"parabéns( \S+){0,4}|feliz (natal|aniversário|páscoa|ano novo)( \S+){0,4}|boas festas( \S+){0,3}|(muitas )?felicidades?( (também|para|pra|pelo|pela|ao)( \S+){1,5})?|nossa|uau|oba|eba|viva|socorro|"
+                   r"que (bom|ótimo|ótima|legal|lindo|linda|maravilha|delícia|alegria|pena|absurdo|vergonha|horror|susto|incrível|boa notícia)( que( \S+){1,5})?",
+             "es": r"felicidades( \S+){0,4}|feliz (navidad|cumpleaños|año nuevo)( \S+){0,4}|socorro|qué (bien|bueno|bonito|bonita|maravilla|alegría|pena|"
+                   r"vergüenza|horror|susto)( que( \S+){1,5})?"}
 
 
 class Heard:
-    """Una frase dictada. `end`: el signo que se oyó al final ("." o "?", "" si quedó a medias). `joint`: el que toca entre
-    la frase anterior (`previous`) y esta; None si no se sabe. `tail`: el audio con el que se comparará la siguiente."""
-    def __init__(self, text, end="", joint=None, tail=None, previous=None):
-        self.text, self.end, self.joint, self.tail, self.previous = text, end, joint, tail, previous
+    """Una frase dictada. `end`: el signo con el que acaba si no sigue nada más ("" si quedó a medias). `joint`: el que toca
+    entre la frase anterior (`previous`) y esta; None si no hay anterior. `mark`: el que puso al final el que reconoce la voz.
+    `words`: las últimas palabras, para leerlas con la frase siguiente."""
+    def __init__(self, text, end="", joint=None, previous=None, mark="", words=()):
+        self.text, self.end, self.joint, self.previous, self.mark, self.words = text, end, joint, previous, mark, list(words)
 
 
 class _Word:
@@ -82,128 +76,127 @@ def words_of(result):
     return [word for word in words if word.text]
 
 
-class _Listening:
-    """Lo que se está oyendo de una frase. `plain`: tal como se dijo; está antes que lo demás."""
-    def __init__(self, samples, previous, plain):
-        self.samples, self.previous, self.plain = samples, previous, plain
-        self.longer = self.places = self.stretched = self.joint = None
+class TextModel:
+    """El que lee las palabras."""
+
+    def __init__(self, folder):
+        import onnxruntime
+        with open(os.path.join(folder, "vocab.txt"), encoding="utf-8") as file:
+            self._number = {piece.rstrip("\n"): number for number, piece in enumerate(file)}
+        with open(os.path.join(folder, "pesos.json"), encoding="utf-8") as file:
+            weights = json.load(file)
+        self.between, self.last = numpy.array(weights["between"]), numpy.array(weights["last"])
+        # "!" cuenta como punto
+        self._groups = [[at for at, sign in enumerate(weights["signs"]) if sign and sign in group] for group in (",", ".!", "?")]
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads, options.enable_cpu_mem_arena = 2, False
+        self._session = onnxruntime.InferenceSession(os.path.join(folder, "model.onnx"), options, providers=["CPUExecutionProvider"])
+
+    def _pieces(self, word):
+        """Los trozos del vocabulario que forman la palabra, siempre el más largo que quepa."""
+        found = []
+        for part in re.findall(r"\w+|[^\w\s]", word):
+            at, pieces = 0, []
+            while at < len(part):
+                size = next((size for size in range(len(part) - at, 0, -1) if ("##" if at else "") + part[at:at + size] in self._number), 0)
+                if not size:
+                    pieces = ["[UNK]"]
+                    break
+                pieces.append(("##" if at else "") + part[at:at + size])
+                at += size
+            found += pieces
+        return [self._number[piece] for piece in found]
+
+    def read(self, words):
+        """La probabilidad de coma, de punto y de interrogación detrás de cada palabra."""
+        pieces, first = [self._number["[CLS]"]], []
+        for word in words:
+            first.append(len(pieces))
+            pieces += self._pieces(word)
+        found = self._session.run(None, {"ids": numpy.array([pieces + [self._number["[SEP]"]]], numpy.int64)})[0][0][first]
+        return numpy.stack([found[:, group].sum(1) for group in self._groups], 1)
+
+
+def _probabilities(weights, read, heard):
+    """La de cada uno de SIGNS. `read`: lo que opina el que lee, para un sitio; `heard`: lo que se oyó en él."""
+    comma, stop, question = read
+    least, none = 1e-3, max(1e-3, 1 - sum(read))
+    said = [1.0] + [numpy.log((chance + least) / none) for chance in (comma, stop, question, sum(read))]
+    scores = numpy.array(said + heard) @ weights
+    scores = numpy.exp(scores - scores.max())
+    return scores / scores.sum()
+
+
+def _marks(mark):
+    return [float(mark == sign) for sign in SIGNS[1:]]
 
 
 class NaturalPunctuation:
-    def __init__(self, hear, language, detector):
-        """`hear(muestras)` -> resultado de sherpa-onnx; `detector`: el de Silero, para encontrar las pausas."""
-        self._hear, self._detector = hear, detector
-        self._at_once = ThreadPoolExecutor(3, "puntuacion")
-        self._one_by_one = threading.Lock()     # el detector tiene memoria
-        self._joins = set(_JOINS.get(language[:2], "").split())
-        self._not_last = set(_NOT_LAST.get(language[:2], "").split())
-        self._opens = set(_OPENS.get(language[:2], "").split())
-        self._asks = re.compile(_ASKS.get(language[:2], r"(?!)"), re.I)
+    def __init__(self, model, detector, language):
+        """`model`: un TextModel; `detector`: el de Silero, para encontrar las pausas. Solo se usa desde un hilo a la vez."""
+        self._model, self._detector = model, detector
+        self._exclaims = re.compile(_EXCLAIMS.get(language[:2], "(?!)"))
+        self._misheard = language[:2] == "pt"
 
     def pauses(self, samples):
-        """[(inicio, fin)] en muestras de los silencios que quedan entre dos palabras."""
+        """[(inicio, fin)] en segundos de los silencios que quedan entre dos palabras."""
         size = self._detector.chunk_samples()
-        with self._one_by_one:
-            self._detector.reset()
-            voiced = [self._detector.process_chunk(samples[at:at + size].tobytes()) >= VOICE for at in range(0, len(samples) - size + 1, size)]
+        self._detector.reset()
         found, quiet, spoken = [], None, False
-        for at, voice in zip(range(0, len(samples), size), voiced):
-            if voice:
+        for at in range(0, len(samples) - size + 1, size):
+            if self._detector.process_chunk(samples[at:at + size].tobytes()) >= VOICE:
                 if quiet is not None and spoken and at - quiet >= SHORTEST_PAUSE * RATE:
-                    found.append((quiet, at))
+                    found.append((quiet / RATE, at / RATE))
                 quiet, spoken = None, True
             elif quiet is None:
                 quiet = at
         return found
 
-    @staticmethod
-    def _stretch(samples, pauses):
-        """(el audio con las pausas alargadas, [(inicio, fin, lo que duraba)] en segundos del audio nuevo)."""
-        pieces, places, done, added = [], [], 0, 0
-        for start, end in pauses:
-            missing = max(0, int(STRETCHED * RATE) - (end - start))
-            middle = (start + end) // 2
-            # se repite el propio silencio, al derecho y al revés: un cero absoluto en medio del ruido sonaría a corte
-            quiet = samples[start + (end - start) // 4:end - (end - start) // 4]
-            filler = numpy.resize(numpy.concatenate([quiet[::-1], quiet]), missing) if len(quiet) else numpy.zeros(missing, samples.dtype)
-            pieces += [samples[done:middle], filler]
-            places.append(((start + added) / RATE, (end + added + missing) / RATE, (end - start) / RATE))
-            done, added = middle, added + missing
-        return numpy.concatenate(pieces + [samples[done:]]), places
+    def warm_up(self):
+        """La primera vez tarda más: que no sea con lo que se dicta."""
+        self._model.read(["um"] * CONTEXT)
 
-    def _is_sentence_end(self, before, after, mark, pause):
-        """`before`, `after`: las palabras de cada lado."""
-        if mark in (".", "?", "!") or (after[0].text[:1].isupper() and _bare(after[0]) in self._opens and _bare(before[-1]) not in self._not_last):
-            return True
-        return (mark == "," and pause >= LONG_PAUSE and len(after) >= SHORTEST_SENTENCE and len(before) >= SHORTEST_SENTENCE
-                and _bare(after[0]) not in self._joins)
+    def _between(self, read, pause=0.0, mark="", phrases=False):
+        """El signo entre dos palabras; `phrases`: entre la última de una frase y la primera de la siguiente."""
+        inside, across = ([0.0] * 3, _marks(mark)) if phrases else (_marks(mark), [0.0] * 3)
+        heard = [numpy.log1p(5 * min(pause, 6)), float(pause > LONG_PAUSE), float(phrases)] + inside + across
+        return SIGNS[int(_probabilities(self._model.between, read, heard).argmax())]
 
-    def _joint(self, tail, samples):
-        """El signo entre la frase anterior y esta: "" si la pausa fue a mitad de la oración."""
-        words = words_of(self._hear(numpy.concatenate([tail, samples[:int(HEAD * RATE)]])))
-        limit = len(tail) / RATE
-        before, after = [word for word in words if word.start < limit], [word for word in words if word.start >= limit]
-        if not before or not after:
-            return None
-        if _bare(before[-1]) in self._not_last:
-            return ""
-        mark = before[-1].mark
-        return "." if self._is_sentence_end(before, after, mark, LONG_PAUSE) else mark
+    def _end(self, read, mark):
+        """El signo de la última palabra, sin saber qué sigue."""
+        chances = _probabilities(self._model.last, read, _marks(mark))
+        if chances[SIGNS.index("?")] > SURE:
+            return "?"
+        return "." if SIGNS[int(chances.argmax())] in (".", "?") else ""
 
-    def begin(self, data, previous=None):
-        """Empieza a oír la frase (16 kHz, 16 bits). `previous`: el Heard de la anterior."""
-        samples = numpy.frombuffer(data, numpy.int16)
-        listening = _Listening(samples, previous, self._at_once.submit(self._hear, samples))
-        listening.longer, listening.places = self._stretch(samples, self.pauses(samples))
-        if listening.places:
-            listening.stretched = self._at_once.submit(self._hear, listening.longer)
-        if previous is not None and previous.tail is not None:
-            listening.joint = self._at_once.submit(self._joint, previous.tail, samples)
-        return listening
-
-    def finish(self, listening):
-        """El Heard de lo que se empezó a oír con `begin`; None si tarda demasiado."""
-        result = listening.plain.result()
-        try:
-            return self._punctuate(listening, result, time.monotonic() + WAIT)
-        except TimeoutError:
-            return None
-
-    def _punctuate(self, listening, result, deadline):
-        def answer(hearing):
-            return hearing.result(timeout=max(0, deadline - time.monotonic()))
-        samples, longer, places, previous = listening.samples, listening.longer, listening.places, listening.previous
-        words = words_of(answer(listening.stretched) if listening.stretched else result)
+    def mark(self, result, data, previous=None):
+        """El Heard de una frase. `result`: lo que se reconoció en `data` (16 kHz, 16 bits); `previous`: el Heard de la anterior."""
+        words = words_of(result)
         if not words:
             return None
-        # dónde acaba cada oración dentro de la frase
-        first, sentences = 0, []
-        for index in range(1, len(words)):
-            place = next((place for place in places if words[index - 1].start < (place[0] + place[1]) / 2 <= words[index].start + 0.1), None)
-            if self._is_sentence_end(words[first:index], words[index:], words[index - 1].mark, place[2] if place else 0):
-                at = words[index].start
-                sentences.append((first, index, place or (at, at)))
-                first = index
-        plain = words_of(result)
-        asked = plain and plain[-1].mark == "?"
-        alone, begin = {}, 0.0
-        for first, last, place in sentences + [(first, len(words), None)]:
-            end = place[1] if place else len(longer) / RATE
-            if self._asks.match(" ".join(map(str, words[first:last]))) or (not place and asked):
-                words[last - 1].mark = "?"
-            elif sentences:     # cada oración, por separado: es como se distingue la pregunta
-                alone[last - 1] = self._at_once.submit(self._hear, longer[int(begin * RATE):int(end * RATE)])
-            if place:
-                begin = place[0]
-                words[last].text = words[last].text[0].upper() + words[last].text[1:]
-        for index, hearing in alone.items():
-            apart = words_of(answer(hearing))
-            words[index].mark = "?" if apart and apart[-1].mark == "?" else "."
-        end = words[-1].mark
-        if _bare(words[-1]) in self._not_last:
-            end = ""
-        words[-1].mark = ""
-        joint = answer(listening.joint) if listening.joint else None
-        if joint and previous.end == "?" and joint == ".":
-            joint = "?"
-        return Heard(" ".join(map(str, words)), "." if end == "," else end, joint, samples[-int(TAIL * RATE):], previous)
+        bare = [_bare(word) or "x" for word in words]
+        before = previous.words if previous is not None else []
+        read, pauses = self._model.read(before + bare), self.pauses(numpy.frombuffer(data, numpy.int16))
+        joint = self._between(read[len(before) - 1], mark=previous.mark, phrases=True) if before else None
+        end = self._end(read[-1], words[-1].mark)
+        heard = words[-1].mark
+        for index, (word, after) in enumerate(zip(words, words[1:])):
+            pause = next((until - at for at, until in pauses if word.start < (at + until) / 2 <= after.start + 0.1), 0.0)
+            word.mark = self._between(read[len(before) + index], pause, word.mark)
+        words[-1].mark = end
+        first = 0
+        for index, word in enumerate(words):
+            if word.mark in (".", "?") or index == len(words) - 1:
+                whole = first or joint not in ("", ",")
+                if whole and self._exclaims.fullmatch(" ".join(bare[first:index + 1])):
+                    word.mark = "!"
+                first = index + 1
+                if first < len(words):
+                    words[first].text = words[first].text[0].upper() + words[first].text[1:]
+        if joint and previous.end == "!" and joint != ",":
+            joint = "!"
+        end, words[-1].mark = words[-1].mark, ""
+        text = " ".join(map(str, words))
+        if self._misheard:      # suenan igual, y entre comas casi siempre es la segunda
+            text = re.sub(r"(?<=, )o(?= melhor,)" + (r"|^o(?= melhor,)" if joint in ("", ",") else ""), "ou", text, flags=re.I)
+        return Heard(text, end, joint, previous, heard, (before + bare)[-CONTEXT:])
