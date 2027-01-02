@@ -6,6 +6,7 @@ Sin micrófono ni Internet: audio fabricado, un reloj que avanza con el audio y 
 import array
 import http.server
 import json
+import math
 import os
 import random
 import sys
@@ -271,9 +272,21 @@ class Network:
     def chunk_bytes():
         return 1024
 
-    def process_chunk(self, block):
-        self.blocks.append(len(block))
-        return array.array('h', block)[0] / 1000
+    def process_samples(self, samples):
+        self.blocks.append(len(samples))
+        return samples[0] * 32.767
+
+    def reset(self):
+        self.blocks.append('reset')
+
+
+class TiredNetwork(Network):
+    """Como la de verdad con un zumbido fuerte: se queda sorda a los 10 s, y recién empezada tarda medio segundo en oír."""
+
+    def process_samples(self, samples):
+        heard = super().process_samples(samples)
+        since = self.blocks[::-1].index('reset') if 'reset' in self.blocks else len(self.blocks)
+        return heard if 16 < since < 312 else 0
 
 
 def probabilities(*values):
@@ -283,9 +296,11 @@ def probabilities(*values):
 class RecognizingAVoice(unittest.TestCase):
     """VoiceDetector: la red dice cuánto se parece a una voz; aquí se decide cuándo empieza y cuándo sigue."""
 
-    def detector(self, rate=RATE, chunk=512):
-        with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', Network):
-            return listening.VoiceDetector(rate, 2, chunk)
+    def detector(self, rate=RATE, chunk=512, network=Network):
+        with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', network):
+            detector = listening.VoiceDetector(rate, 2, chunk)
+        detector._without_bass = lambda block: [sample / 32767 for sample in array.array('h', block)]
+        return detector
 
     def test_one_block_alone_is_a_knock(self):
         detector = self.detector()
@@ -295,15 +310,46 @@ class RecognizingAVoice(unittest.TestCase):
     def test_the_microphone_can_deliver_any_size(self):
         detector, data = self.detector(chunk=700), probabilities(0, 0, 0.9, 0.9, 0.9, 0.9, 0.9)
         heard = [detector.voiced(data[i:i + 1400], False) for i in range(0, len(data) - 1399, 1400)]
-        self.assertEqual(set(detector._network.blocks), {1024}, "la red solo admite trozos de 512 muestras")
+        self.assertEqual(set(detector._networks[0].blocks), {512}, "la red solo admite trozos de 512 muestras")
         self.assertEqual((heard[0], heard[-1]), (False, True))
+
+    def test_a_network_that_goes_deaf_is_renewed(self):
+        detector = self.detector(network=TiredNetwork)
+        for phrase in range(60):        # cuatro minutos largos, y una frase en cualquier momento de cada turno
+            for _ in range(60 + phrase * 37 % 101):
+                self.assertFalse(detector.voiced(probabilities(0), False))
+            heard = [detector.voiced(probabilities(0.9), False) for _ in range(20)]
+            self.assertEqual(heard, [False] + [True] * 19, f"frase {phrase + 1}")
+
+    def test_they_are_never_renewed_in_the_middle_of_a_word_nor_both_at_once(self):
+        detector, resets = self.detector(), []
+        for i in range(6000):
+            voice = i % 900 > 300     # 19 s hablando y 10 callada: las dos llegan cumplidas a la pausa
+            before = [network.blocks.count('reset') for network in detector._networks]
+            detector.voiced(probabilities(0.9 if voice else 0), voice)
+            for network, count in zip(detector._networks, before):
+                if network.blocks.count('reset') > count:
+                    self.assertFalse(voice)
+                    resets.append(i)
+        self.assertGreater(len(resets), 8)
+        self.assertGreater(min(b - a for a, b in zip(resets, resets[1:])), 30, "una recién empezada no oye bien todavía")
+
+    def test_the_hum_is_removed_and_the_voice_is_not(self):
+        for hertz, least, most in ((0, 0, 0.01), (30, 0, 0.1), (60, 0, 0.4), (200, 0.9, 1.01), (1000, 0.99, 1.01)):
+            detector = listening.VoiceDetector.__new__(listening.VoiceDetector)
+            with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', Network):
+                detector.__init__(RATE, 2, 512)
+            tone = array.array('h', [int(8000 * math.cos(2 * math.pi * hertz * i / RATE)) for i in range(RATE)])
+            out = [sample for at in range(0, RATE - 511, 512) for sample in detector._without_bass(tone[at:at + 512].tobytes())]
+            loud = max(map(abs, out[RATE // 2:])) * 32767 / 8000
+            self.assertTrue(least <= loud <= most, f"{hertz} Hz: {loud:.2f}")
 
     def test_other_rates_are_converted(self):
         for rate, chunk in ((44100, 1024), (48000, 1024), (8000, 256)):
             detector = self.detector(rate, chunk)
             for _ in range(rate // chunk):
                 detector.voiced(bytes(chunk * 2), False)
-            self.assertAlmostEqual(len(detector._network.blocks), 16000 / 512, delta=2, msg=str(rate))
+            self.assertAlmostEqual(len(detector._networks[0].blocks), 16000 / 512, delta=2, msg=str(rate))
 
     def test_without_it_the_volume_decides(self):
         with unittest.mock.patch.object(listening, 'SileroVoiceActivityDetector', None):
