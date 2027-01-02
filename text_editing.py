@@ -99,6 +99,12 @@ class Document:
             print(f"Texto: no pude leer alrededor del cursor ({type(exc).__name__})")
             return None
 
+    def chosen(self, most):
+        """Lo seleccionado, hasta `most` letras (-1, todo); None si aquí no se puede leer."""
+        pattern = self._pattern()
+        selection = self._selection(pattern) if pattern else None
+        return None if selection is None else selection.GetText(most) or ""
+
     def before(self, count):
         """Los últimos `count` caracteres antes del cursor (o de lo seleccionado); None si aquí no se puede leer."""
         pattern = self._pattern()

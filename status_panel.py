@@ -8,6 +8,7 @@ usuarios reales (tamaños y contrastes pensados para leerse de un vistazo):
                        (amarillo; blanco si no se entendió) · MODO · estado (escuchando / te escucho /
                        entendiendo / hecho / no entendí) · fichas (AA, SEL, ×3, acento…). Va en el hueco libre
                        de la barra de tareas (taskbar.py); el dibujo está en panel_art.py
+  TARJETA DE CORREGIR  en lugar de la dica, con algo marcado al dictar o un aviso de lo que pasó (edit_card.py)
   BARRA DE DICA        tarjeta de 2-3 líneas encima del panel: cómo actuar y cómo salir. Fija si hay que saber
                        cómo volver (desactivada, en pausa…); en los demás modos sale unos segundos al entrar.
 
@@ -25,6 +26,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from ctypes import wintypes
 
+import edit_card
 import panel_art
 from panel_art import ALTO, AMARILLO, ANCHO, ANCHO_MINIMO, BLANCO, BORDE, CLAVE, ESCUCHANDO, FONDO, RECHAZO
 from taskbar import GAP, Taskbar
@@ -208,13 +210,24 @@ def _round_rect(canvas, x0, y0, x1, y1, r, **kw):
     return canvas.create_polygon(pts, smooth=True, **kw)
 
 
+def card_place(size, spot, panel_x, panel_y, area, gap):
+    """(x, y) de la tarjeta: encima del panel, sin salirse y sin tapar `spot`, lo que está marcado."""
+    left, top, right, _ = area
+    x, y = max(left + gap, min(panel_x, right - size[0] - gap)), max(top, panel_y - size[1] - gap)
+    if spot and spot[0] < x + size[0] and x < spot[0] + spot[2] and spot[1] < y + size[1] + gap and y - gap < spot[1] + spot[3]:
+        y = top + gap
+        if spot[1] < y + size[1] + gap and y - gap < spot[1] + spot[3]:    # ventana baja: a un lado
+            x = right - size[0] - gap if spot[0] + spot[2] / 2 < (left + right) / 2 else left + gap
+    return x, y
+
+
 class PanelState:
     """Lo que el panel muestra; lo arma XULIA2 (`_panel_state`)."""
 
     def __init__(self, mode='command', language='es', heard='', heard_time=0.0, verdict=None, chips=None,
-                 listening=(None, 0.0), offline=False, notice=()):
+                 listening=(None, 0.0), offline=False, card=None):
         self.mode, self.language, self.heard, self.heard_time, self.verdict = mode, language, heard, heard_time, verdict
-        self.notice = tuple(notice)   # líneas que ocupan la barra de dica mientras duren
+        self.card = card        # edit_card.Card: lo marcado al dictar, o qué pasó con la última orden
         self.chips = chips or []   # [(texto, relleno, color)] por orden de importancia
         # (None | 'hearing' | 'thinking', nivel de la voz 0-1): que se vea que la voz llegó, para no repetir
         self.voice, level = listening if mode not in DEAF else (None, 0.0)
@@ -228,7 +241,7 @@ class PanelState:
     def key(self, now):
         fresh = self.fresh(now)
         return (self.mode, texts_for(self.language) is TEXTS['pt'], self.heard if fresh else '',
-                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.offline, self.notice)
+                self.verdict if fresh else None, tuple(self.chips), self.voice, self.level, self.offline, self.card)
 
 
 class _Card:
@@ -279,7 +292,7 @@ class StatusPanel:
         self.hwnd = None
         self._panel = self._hint = None
         self._taskbar = Taskbar()
-        self._picture = None        # Tk no guarda la imagen: sin esta referencia desaparece
+        self._picture = self._card_picture = None        # Tk no guarda la imagen: sin esta referencia desaparece
         self._shown = None
         self._mode_since = 0.0
         self._last_mode = None
@@ -365,8 +378,10 @@ class StatusPanel:
         self._panel.canvas.delete('all')
         self._panel.canvas.create_image(0, 0, image=self._picture, anchor='nw')
         self._panel.place(x, y, width, self._px(ALTO))
-        lines = list(state.notice) or ([s for s in (how, leave) if s] if show_hint else [])
-        if lines:
+        lines = [s for s in (how, leave) if s] if show_hint else []
+        if state.card:
+            self._draw_card(state.card, x, y)
+        elif lines:
             left, _, right, bottom = _work_area()
             self._draw_hint(lines, x, min(y, bottom), right - left)
         else:
@@ -391,6 +406,15 @@ class StatusPanel:
                               AMARILLO if quoted and verdict not in FAILURES else BLANCO,
                               dot=AMARILLO if thinking or status == t['offline'] else None, chips=state.chips, level=state.level, asleep=asleep,
                               alert=asleep or signal == 'alert', width=width / self._scale, scale=self._scale)
+
+    def _draw_card(self, card, panel_x, panel_y):
+        """Encima del panel o, si taparía la palabra marcada, arriba del todo."""
+        left, top, right, bottom = _work_area()
+        image = edit_card.draw(card, (right - left) / self._scale - 2 * MARGEN, self._scale)
+        self._card_picture = tk.PhotoImage(master=self._hint.win, data=panel_art.for_window(image))
+        self._hint.canvas.delete('all')
+        self._hint.canvas.create_image(0, 0, image=self._card_picture, anchor='nw')
+        self._hint.place(*card_place(image.size, card.spot, panel_x, min(panel_y, bottom), (left, top, right, bottom), self._px(8)), *image.size)
 
     def _draw_hint(self, lines, panel_x, panel_y, screen_width):
         card = self._hint
