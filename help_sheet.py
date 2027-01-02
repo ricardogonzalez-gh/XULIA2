@@ -24,7 +24,7 @@ Navegador: nova aba | fechar aba | reabrir aba | aba seguinte | navegar atrás |
 
 Janelas: aplicação seguinte | maximizar janela | minimizar janela | fechar janela | mostrar área de trabalho | menu iniciar
 Som: aumentar volume | diminuir volume | silenciar som
-Xulia: três vezes = repete o próximo | cancelar | xulia dormir | xulia acordar | sair de xulia
+Xulia: três vezes = repete o próximo | cancelar = para tudo, fecha o menu | xulia dormir | xulia acordar | sair de xulia
 """,
         'dictation': """
 Pontuação: vírgula | ponto | dois pontos | ponto e vírgula | ponto de interrogação | ponto de exclamação | reticências
@@ -72,7 +72,7 @@ Navegador: nueva pestaña | cerrar pestaña | reabrir pestaña | siguiente pesta
 
 Ventanas: siguiente aplicación | maximizar ventana | minimizar ventana | cerrar ventana | mostrar escritorio | windows = menú Inicio
 Sonido: subir volumen | bajar volumen | silenciar sonido
-Xulia: tres veces = repite lo siguiente | cancelar | xulia dormir | xulia despertar | salir de xulia
+Xulia: tres veces = repite lo siguiente | cancelar = lo para todo, cierra el menú | xulia dormir | xulia despertar | salir de xulia
 """,
         'dictation': """
 Puntuación: coma | punto | dos puntos | punto y coma | abrir interrogación | cerrar interrogación | abrir exclamación | cerrar exclamación | puntos suspensivos
