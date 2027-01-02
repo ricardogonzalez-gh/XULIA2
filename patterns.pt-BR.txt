@@ -326,7 +326,7 @@ open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 (?<!\bos )(?<!\bdos )(?<!\bnos )(?<!\baos )(?<!\buns )(?<!\besses )(?<!\bestes )(?<!\bem )(?<!\bde )(?<!\bentre )(?<!\bpor )(?<!\bcom )\bdois\s+pontos\b => :
 (?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+final\b => .
 # "ponto" a secas, solo al final y si no es la palabra: "esse é o ponto", "nesse ponto", "ponto de vista"
-(?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bat[ée] certo )(?<!\bum certo )(?<!\bem certo )(?<!\bde certo )(?<!\ba certo )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$) => .
+(?<!\bo )(?<!\bum )(?<!\bao )(?<!\bdo )(?<!\bno )(?<!\bem )(?<!\ba )(?<!\bque )(?<!\bat[ée] certo )(?<!\bum certo )(?<!\bem certo )(?<!\bde certo )(?<!\ba certo )(?<!\bmesmo )(?<!\besse )(?<!\beste )(?<!\baquele )(?<!\bnesse )(?<!\bneste )(?<!\bnaquele )(?<!\bdesse )(?<!\bdeste )(?<!\bseu )(?<!\bmeu )(?<!\bpor )\bponto\b(?=\s*$|\s+(?:nova\s+linha|novo\s+par[áa]grafo|par[áa]grafo\s+novo)\s*$) => .
 (?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+(?:d?e\s+)?interroga[çc][ãa]o\b => ?
 (?<!\bo )(?<!\bum )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\beste )(?<!\bdesse )(?<!\bdeste )(?<!\bnesse )(?<!\bneste )(?<!\bcada )(?<!\bpelo )(?<!\bde )\bponto\s+(?:d?e\s+)?exclama[çc][ãa]o\b => !
 \bretic[êe]ncias\b => ...
@@ -365,4 +365,4 @@ open_app=\b(abrir|iniciar|executar|abrir programa|abrir aplica[çc][ãa]o)\b
 # solo si no se dijo otra cosa: en un chat enviaría el mensaje a medias
 \bconfirmar\b => {solo}{intro}
 (?<!\buma )(?<!\ba )(?<!\bda )(?<!\bna )(?<!\bessa )\bnova\s+linha\b(?!\s+d[eoa]\b) => {intro}{intro}
-(?<!\bum )(?<!\bo )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\bcada )\b(?:par[áa]grafo\s+novo|novo\s+par[áa]grafo|ponto\s+e\s+par[áa]grafo)\b(?!\s+(?:d[eoa]|que)\b) => .{intro}{intro}
+(?<!\bum )(?<!\bo )(?<!\bdo )(?<!\bno )(?<!\bao )(?<!\besse )(?<!\bcada )\b(?:par[áa]grafo\s+novo|novo\s+par[áa]grafo|ponto\s+(?:e\s+)?par[áa]grafo)\b(?!\s+(?:d[eoa]|que)\b) => .{intro}{intro}
