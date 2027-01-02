@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import random
+import sys
 import threading
 import time
 
@@ -21,7 +22,6 @@ from comun import (IDIOMAS, RAIZ, cargar_json, carpeta_privada, guardar_json, le
 
 DESCANSO_CADA = 15
 ESPERA_MANDO = 3.0        # s para decir «repetir», «saltar» o «pausa» tras cada frase
-FRASE_MAXIMA = 20         # s
 MANDOS = {
     'pt': {'repetir': ('repetir', 'repetir essa'), 'saltar': ('pular', 'pular essa', 'próxima'), 'pausa': ('pausa',),
            'continuar': ('continuar',), 'acepto': ('aceito', 'eu aceito'), 'terminar': ('terminar', 'encerrar')},
@@ -203,13 +203,19 @@ class MandosVosk:
 
 
 class Microfono:
-    """El mismo recorte de frases que usa XULIA2, para que la prueba se parezca al uso real."""
+    """La misma escucha que XULIA2 (listening.py): empieza una frase cuando hay voz, no cuando hay ruido.
+
+    Por volumen, el zumbido de un aire acondicionado contaba como respuesta y la de verdad caía en la situación siguiente.
+    """
 
     def __init__(self, sigue, al_fallar):
+        if RAIZ not in sys.path:
+            sys.path.append(RAIZ)
+        import listening
         import speech_recognition as sr
         self.sr, self.sigue, self.al_fallar = sr, sigue, al_fallar
         self.fuente = None
-        self.r = sr.Recognizer()
+        self.escucha = listening.PhraseListener(lambda audio, instante: audio, lambda audio: False, lambda: False)
 
     def _abrir(self):
         fuente = self.sr.Microphone()
@@ -217,11 +223,6 @@ class Microfono:
         if fuente.stream is None:
             raise OSError("no se pudo abrir el micrófono")
         self.fuente = fuente
-        self.r.adjust_for_ambient_noise(fuente, duration=1.2)
-        self.r.dynamic_energy_threshold = True
-        self.r.energy_threshold = max(self.r.energy_threshold, 150)
-        self.r.pause_threshold = self.r.non_speaking_duration = 0.9
-        self.r.phrase_threshold = 0.15
 
     def cerrar(self):
         if self.fuente is not None:
@@ -236,8 +237,11 @@ class Microfono:
             try:
                 if self.fuente is None:
                     self._abrir()
-                return self.r.listen(self.fuente, timeout=maximo, phrase_time_limit=FRASE_MAXIMA)
-            except self.sr.WaitTimeoutError:
+                fin = time.monotonic() + maximo
+                # si ya se está hablando, se espera al final de la frase
+                esperar = lambda: self.sigue() and (self.escucha.now()[0] is not None or time.monotonic() < fin)
+                for frase in self.escucha.phrases(self.fuente, esperar):
+                    return frase.result()
                 return None
             except Exception as exc:
                 print("Micrófono:", exc)

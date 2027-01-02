@@ -1,10 +1,11 @@
-"""Habla natural (ia.py): apagada no cambia nada, sugerir no ejecuta, y ejecutar exige la prueba de voz y el «sí».
+"""Habla natural (ia.py): apagada no cambia nada, sugerir espera un «sí», y ejecutar exige la prueba de voz y el «sí».
 
 Con un modelo falso, sin teclas ni ventanas.
     python -m unittest tests.test_ia
 """
 import contextlib
 import io
+import queue
 import os
 import sys
 import tempfile
@@ -58,7 +59,17 @@ class Base(unittest.TestCase):
         a.ia = ia.IA(lambda: a.language, a._listening_engine, lambda d: None)
         a.ia.config['modo'], a.ia.lista = mode, True
         a.ia.preguntar = lambda *question: self.asked.append(question)
+        self.wrote = []         # lo que se le pide escribir a la IA; contesta lo mismo que se dijo
+        a.ia.redactar = lambda *what: self.wrote.append(what) or self.writes(*what)
+        a.command_queue = queue.Queue()
         return a
+
+    def writes(self, key, who, said, text='', change=''):
+        return {'texto': f'{text} {change}'.strip() if change else said, 'asunto': '', 'cambia': True, 'error': None}
+
+    def written(self, a):
+        """Espera a que llegue el mensaje de la IA y lo entrega, como el hilo de comandos."""
+        a.command_queue.get(timeout=5)[0]()
 
     def answer(self, a, command, value='', error=None, age=0):
         text, epoch, window = self.asked.pop(0)
@@ -70,7 +81,9 @@ class Data(Base):
         for language in LANGUAGES:
             a = self.assistant(language)
             for c in leer_json('comandos.json'):
-                value = {'button': 'Guardar'}.get(c['clave'], '3') if c.get('valor') else ''
+                several = '3 palavras' if language == 'pt' else '3 palabras'
+                value = {'button': 'Guardar', 'borrar_varios': several, 'suprimir_varios': several,
+                         'aplicar_formato': 'negrito' if language == 'pt' else 'negrita'}.get(c['clave'], '3') if c.get('valor') else ''
                 phrase = a.ia.frase(c['clave'], value)
                 self.assertIsNotNone(a._ia_match(c['clave'], value), (language, c['clave'], phrase))
                 # es lo que se le enseña a la persona: dicha por ella tiene que hacer lo mismo
@@ -121,14 +134,50 @@ class Off(Base):
 
 
 class Suggest(Base):
-    def test_it_shows_and_does_nothing(self):
-        a = self.assistant(mode='sugerir')
-        a._handle_command('fecha isso aqui')
-        self.answer(a, 'cerrar_ventana')
+    def suggested(self, command='maximizar_ventana', language='pt'):
+        a = self.assistant(language, 'sugerir', approved=False)
+        a._handle_command('bla bla')
+        self.answer(a, command)
         self.assertEqual(self.ran, [])
-        self.assertIsNone(a._ia_confirm)
+        return a
+
+    def test_it_shows_and_waits_for_a_yes(self):
+        a = self.suggested('cerrar_ventana')
         self.assertIn('fechar a janela atual', a._ia_notice[0][0])
-        self.assertIn('fechar janela', a._ia_notice[0][1])
+        self.assertIn('sim', a._ia_notice[0][1])
+        a._say.assert_called_with('ia_confirm')
+        for language, yes in (('pt', 'Sim.'), ('pt', 'sim, por favor'), ('es', 'Sí')):
+            a = self.suggested(language=language)
+            a._say.assert_not_called()          # lo que no es de riesgo no interrumpe con la voz
+            a._handle_command(yes)
+            self.assertEqual([k for k, _ in self.ran], ['maximizar_ventana'], yes)
+            a._handle_command(yes)              # un segundo «sí» no lo repite
+            self.assertEqual(len(self.ran), 1, yes)
+
+    def test_only_the_word_yes_accepts_a_suggestion(self):
+        for reply in ('ok', 'claro que pode', 'isso', 'pode', 'não', 'cancelar', 'que horas são', 'acho que sim, amanhã a gente vê'):
+            a = self.suggested()
+            a._handle_command(reply)
+            self.assertEqual(self.ran, [], reply)
+            self.assertIsNone(a._ia_confirm, reply)
+            a._handle_command('sim')            # la pregunta ya se fue
+            self.assertEqual(self.ran, [], reply)
+
+    def test_a_late_yes_or_another_window_does_not_accept_it(self):
+        a = self.suggested()
+        self.window = 8
+        a._handle_command('sim')
+        self.assertEqual(self.ran, [])
+        a = self.suggested()
+        a._ia_confirm = a._ia_confirm[:3] + (time.time() - 1,)
+        a._handle_command('sim')
+        self.assertEqual(self.ran, [])
+
+    def test_a_whole_command_replaces_the_suggestion(self):
+        a = self.suggested()
+        a._handle_command('abrir calculadora')
+        a._handle_command('sim')
+        self.assertEqual([k for k, _ in self.ran], ['ejecutar_calculadora'])
 
     def test_the_rules_still_rule(self):
         a = self.assistant(mode='sugerir')

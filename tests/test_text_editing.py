@@ -77,7 +77,7 @@ class Field:
         win32gui.PostMessage(self.parent, _WM_KEYS, 0, 0)
 
     def write(self, text):
-        """'|' es el cursor; '[' y ']' una selección."""
+        """'|' es el cursor; '[' y ']' una selección. Edit devuelve el texto viejo si el nuevo mide lo mismo."""
         start, end = (text.index("|"),) * 2 if "|" in text else (text.index("["), text.index("]") - 1)
         plain = text.translate({ord(c): None for c in "|[]"})
         per_break = 2 if self.name == "Edit" else 1
@@ -153,6 +153,60 @@ class RealFields(unittest.TestCase):
         finally:
             for field in FIELDS.values():
                 field.delay = 0
+
+    def change(self, action, phrase, cases, new="", seen=None, answer=True):
+        for field in FIELDS.values():
+            editor = te.TextEditor(field, document=lambda: te.Document(field.element), google_docs=lambda: False)
+            paste = lambda text: win32gui.SendMessage(field.hwnd, 0xC2, True, text)   # EM_REPLACESEL
+            for text, expected in cases:
+                with self.subTest(field=field.name, text=text), contextlib.redirect_stdout(io.StringIO()):
+                    field.write(text)
+                    field.idle()
+                    self.assertEqual(editor.phrase(action, phrase, new, paste, seen), answer)
+                    self.assertEqual(field.read(), expected)
+
+    def test_a_word_by_its_name(self):
+        self.change("delete", "casa", [("a minha casa é azul|", "a minha é azul|"), ("ontem fui para casa.|", "ontem fui para.|"),
+                                       ("|a minha casa é azul", "|a minha é azul"), ("casa azul|", "azul|"), ("uma\ncasa\ndos|", "uma\n\ndos|"),
+                                       ("uno\ndos\na casa é\ntres|", "uno\ndos\na é\ntres|")])
+        self.change("delete", "amanha", [("até Amanhã, João|", "até, João|")])
+        self.change("delete", "bom dia", [("oi, bom dia Ana|", "oi, Ana|")])
+
+    def test_the_nearest_one_and_only_whole_words(self):
+        self.change("delete", "casa", [("casa um casa dois casa tres| quatro casa", "casa um casa dois tres| quatro casa"),
+                                       ("casa casaco casa|co", "casaco casa|co"), ("casa\ncasa\n\n\n|x casa", "casa\ncasa\n\n\n|x")])
+
+    def test_select_and_replace(self):
+        self.change("select", "casa", [("a casa é casa minha|", "a casa é [casa] minha")])
+        self.change("replace", "casa", [("a casa é azul|", "a carro é azul|"), ("Casa azul|", "Carro azul|"), ("|a casa", "|a carro")], "carro")
+
+    def test_nothing_is_touched_when_it_is_not_what_was_seen(self):
+        self.change("delete", "casa", [("a rua é azul|", "a rua é azul|"), ("um casaco|", "um casaco|")], answer="")
+        self.change("delete", "casa", [("a casa é azul|", "a casa é azul|")], seen="outra [casa]", answer=False)
+
+        class Deaf(te.Document):
+            def select(self, *place):
+                return True      # dice que sí y no selecciona nada
+        for field in FIELDS.values():
+            field.write("a casa é azul|")
+            field.idle()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertIs(te.TextEditor(field, lambda: Deaf(field.element), lambda: False).phrase("delete", "casa"), False)
+            self.assertEqual(field.read(), "a casa é azul|")
+
+    def test_a_slow_program_by_name(self):
+        for field in FIELDS.values():
+            field.delay = 0.04
+        try:
+            self.change("delete", "casa", [("a minha casa é azul|", "a minha é azul|")])
+        finally:
+            for field in FIELDS.values():
+                field.delay = 0
+
+    def test_the_piece_that_is_shown(self):
+        text = "linha um\n" + "x" * 40 + " casa azul\nfim"
+        start = text.index("casa")
+        self.assertEqual(te.snippet(text, start, start + 4), "…" + "x" * 24 + " [casa] azul")
 
     def test_what_is_before_the_cursor(self):
         for field in FIELDS.values():

@@ -1,0 +1,8 @@
+[
+  {"clave": "buscar_internet", "campos": ["texto"], "pt": "pesquisar um assunto na internet (texto: o assunto)", "es": "buscar un tema en internet (texto: el tema)"},
+  {"clave": "redactar_correo", "campos": ["para", "texto"], "pt": "escrever um e-mail com o que a frase diz (para: a pessoa; texto: a mensagem)", "es": "escribir un correo con lo que dice la frase (para: la persona; texto: el mensaje)"},
+  {"clave": "redactar_whatsapp", "campos": ["para", "texto"], "pt": "escrever uma mensagem de WhatsApp com o que a frase diz (para: a pessoa; texto: a mensagem)", "es": "escribir un mensaje de WhatsApp con lo que dice la frase (para: la persona; texto: el mensaje)"},
+  {"clave": "borrar_texto", "campos": ["texto"], "pt": "apagar uma palavra ou frase que a pessoa diz qual é (texto: a palavra ou frase)", "es": "borrar una palabra o frase que la persona dice cuál es (texto: la palabra o frase)"},
+  {"clave": "seleccionar_texto", "campos": ["texto"], "pt": "selecionar uma palavra ou frase que a pessoa diz qual é (texto: a palavra ou frase)", "es": "seleccionar una palabra o frase que la persona dice cuál es (texto: la palabra o frase)"},
+  {"clave": "cambiar_texto", "campos": ["texto", "por"], "pt": "trocar ou corrigir uma palavra ou frase por outra (texto: a que está escrita; por: a que entra no lugar)", "es": "cambiar o corregir una palabra o frase por otra (texto: la que está escrita; por: la que entra en su lugar)"}
+]

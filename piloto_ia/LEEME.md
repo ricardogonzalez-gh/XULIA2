@@ -28,11 +28,51 @@ En el programa viene **apagada**, y así XULIA funciona como siempre. `preparar_
 
 | Di | Qué ocurre |
 |---|---|
-| activar sugerencias | cuando no entiende un comando, muestra lo que haría la IA, **sin hacerlo** |
+| activar sugerencias | cuando no entiende un comando, muestra lo que haría la IA y **solo lo hace si dices «sí»** |
 | activar habla natural | la IA pasa a ejecutar; lo difícil de deshacer pide un «sí» |
 | desactivar sugerencias, o desactivar habla natural | vuelve a lo normal |
 
-El habla natural solo ejecuta cuando tu voz haya aprobado la prueba de abajo, en la misma lengua y con el mismo reconocedor que usa XULIA, el de Google. Antes de eso, solo sugiere. Si la IA no responde en 4 segundos, XULIA avisa y sigue con los comandos de siempre.
+El habla natural solo ejecuta cuando tu voz haya aprobado la prueba de abajo, en la misma lengua y con el mismo reconocedor que usa XULIA, el de Google. Antes de eso, pregunta y espera tu «sí». Si la IA no responde en 4 segundos, XULIA avisa y sigue con los comandos de siempre.
+
+### Pedidos con tus palabras
+
+Con las sugerencias o el habla natural encendidas se puede pedir con frases corrientes. XULIA muestra lo que entendió y solo lo hace después del «sí»:
+
+| Ejemplo | Qué hace |
+|---|---|
+| busca sobre energía solar | abre la búsqueda en Google |
+| manda un mensaje a María diciendo que llego tarde | abre WhatsApp Web con el mensaje escrito, **sin enviar** |
+| escribe un correo a Carla pidiendo el informe | abre Gmail con el correo escrito, **sin enviar** |
+| borra la palabra casa; selecciona la palabra casa | muestra el trozo y toca solo la palabra más cercana al cursor |
+| cambia casa por coche | cambia esa palabra |
+| borra las tres últimas palabras; borra dos líneas | borra esa cantidad |
+
+Borrar, seleccionar o cambiar por el nombre no funciona en Google Docs ni donde el programa no deja leer el texto; ahí avisa y no toca nada.
+
+XULIA busca a la persona en el propio WhatsApp Web o en Gmail, abre la conversación, comprueba el nombre y deja el texto escrito. Si hay más de una persona con ese nombre, deja la lista abierta: di «botones» y el número (en WhatsApp, antes de un minuto). Di «cancelar» para parar.
+
+Para ir directo, sin buscar, los contactos pueden estar en `contatos.json`, en la carpeta privada del piloto (`%LOCALAPPDATA%\Xulia2\piloto`), nunca en el repositorio: `{"María Silva": {"telefone": "+34 612 345 678", "email": "maria@ejemplo.com"}}`.
+
+### Mensajes y correos sin prisa
+
+Explícalo en pocas palabras y la IA escribe el texto completo. Lo muestra antes, y nada se envía. Para hablar con calma, pide solo «mandar mensaje a María» y di «sí»: desde ahí no hay límite de tiempo entre las frases.
+
+| Di | Para |
+|---|---|
+| listo | terminar de hablar; la IA escribe |
+| tacha eso | quitar la última parte |
+| más corto, más cariñoso, añade que... | cambiar el texto |
+| quiero dictar | hablar un poco más |
+| volver | deshacer el último cambio |
+| como lo dije | usar tus palabras, sin la IA |
+| sí | dejarlo escrito en WhatsApp o en Gmail |
+| cancelar | salir; «recuperar mensaje» lo trae de vuelta |
+
+Mientras cuentas el mensaje, las demás órdenes no valen, solo «desactivar». Revisa el texto antes del «sí»: la IA puede entender o completar algo mal.
+
+### Diario
+
+Con `"diario": true` en `ia.json`, en la misma carpeta, XULIA guarda durante una semana, solo en este ordenador, la frase, la sugerencia y el resultado (`diario\AAAA-MM-DD.jsonl`). No guarda lo dictado ni lo deletreado, ni lo que se dice con él desactivado. Las frases largas que no son órdenes quedan sin el texto. Atención: la sugerencia de mensaje o correo guarda su texto. Para borrarlo, borra la carpeta `diario`.
 
 ## Grabar
 

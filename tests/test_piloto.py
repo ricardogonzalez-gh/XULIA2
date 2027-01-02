@@ -327,6 +327,21 @@ class Grabador(Privada):
         self.assertEqual(sorted(ids('p01')), sorted(s['id'] for s in SITUACIONES))
 
 
+class Escucha(unittest.TestCase):
+    def test_un_zumbido_no_es_una_respuesta(self):
+        import array
+        import math
+        import listening
+        if listening.SileroVoiceActivityDetector is None:
+            self.skipTest("sin detector de voz")
+        zumbido = array.array('h', (int(1500 * min(1, n / 16000) * math.sin(2 * math.pi * 100 * n / 16000)) for n in range(16000 * 4)))
+        audio = io.BytesIO(zumbido.tobytes())
+        microfono = grabar.Microfono(lambda: True, lambda: self.fail("no debía fallar"))
+        microfono.fuente = mock.Mock(CHUNK=1024, SAMPLE_RATE=16000, SAMPLE_WIDTH=2)
+        microfono.fuente.stream.read = lambda n: audio.read(n * 2)
+        self.assertIsNone(microfono(30))
+
+
 class Transcribir(Privada):
     def test_no_repite_y_reintenta_los_fallos(self):
         indice = {'frases': {'P01': {'archivo': 'P01.wav', 'fecha': '1'}, 'P02': {'archivo': 'P02.wav', 'fecha': '1'},

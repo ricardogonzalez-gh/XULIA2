@@ -9,16 +9,16 @@ Atualizado em 02/01/2027. Regras e aprendizados estão em [CLAUDE.md](CLAUDE.md)
 2. **Comandos no modo comando depois de "selecionar tudo".** "Colar" e "enter" ainda apagam o texto inteiro sem perguntar.
    No ditado já há proteção. Decidir se vale também aqui: quem quer mesmo colar por cima teria de confirmar.
 3. **PRs.** As de número 1 a 14 estão abertas no repositório original. Mais 15 recursos estão prontos em seus ramos, sem PR.
-4. **Juntar com a estação,** que estava em `aa4eeea` com mudanças locais na IA e na edição de texto. Ao atualizar lá:
-   - guardar as mudanças locais num commit antes do merge; não descartar nada;
-   - instalar `onnxruntime==1.32.0` e copiar o modelo de pontuação, que não está no repositório. Sem eles o programa
-     funciona, só não pontua sozinho;
-   - ler [CLAUDE.md](CLAUDE.md) e rodar os testes.
+4. **Estação.** Junção feita em 02/01/2027, com a IA e o modo de mensagem. Falta lá instalar `onnxruntime==1.32.0` e copiar o
+   modelo de pontuação, que não está no repositório. Sem eles o programa funciona, só não pontua sozinho.
+5. **Mensagens com a IA.** Prontas e ensaiadas com o modelo de verdade: a IA escreve o texto a partir de uma explicação curta, a
+   pessoa fala com pausas e corrige falando. Falta o teste com voz real.
 
 ## Falta testar com voz real
 
 - O cartão de correção e a proteção do texto inteiro (item 1).
 - Siglas e nomes estrangeiros: só medidos com voz sintética.
+- "Mandar mensagem para (nome)", "sim", falar com pausas, "pronto", "mais comprida", "sim". Depois, um e-mail longo.
 - Microfone que emudece: ao voltar da suspensão e ao trocar de fone.
 - Word, Outlook, WhatsApp e Google Docs.
 - Espanhol.
@@ -26,6 +26,12 @@ Atualizado em 02/01/2027. Regras e aprendizados estão em [CLAUDE.md](CLAUDE.md)
 
 ## Falta fazer
 
+- Enviar a mensagem por voz: depois de escrita, "enviar" não resolve, e é preciso dizer "confirmar".
+- No e-mail, escolher entre pessoas de mesmo nome pelo número, sem passar por "botões".
+- Acrescentar texto a um e-mail já aberto.
+- IA: com voz, a escolha ainda não está aprovada para executar sem perguntar.
+- Ideias da 1.5: ler em voz alta, responder e-mail, selecionar de uma palavra até outra, lista numerada de janelas.
+- Comparar modelos de voz. Depois disso, ler botões e campos da tela e, por fim, um modelo que vê a tela, com confirmação.
 - Avisar no painel quando chega som forte e nenhuma voz é reconhecida por muito tempo.
 - Cerca de um terço das perguntas ainda sai sem "?".
 - Palavra trocada por outra que existe: o corretor não percebe. Ao selecionar, o cartão já propõe as que soam igual.

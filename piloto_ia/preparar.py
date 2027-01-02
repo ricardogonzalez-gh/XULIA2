@@ -55,7 +55,7 @@ TEXTOS = {
         'pt': "Português", 'es': "Espanhol", 'errores': "O teste não terminou: {error}",
         'cierra': "Tudo pronto. Feche o XULIA que está aberto ({nombres}), e eu abro sozinho este, com a IA.\n"
                   "Dois XULIAs ouvindo ao mesmo tempo fariam tudo em dobro. Para desistir, feche esta janela.",
-        'abierto': "XULIA 2 aberto com a IA em modo de sugestão: ela mostra o que faria, sem fazer.\nQuando ele avisar "
+        'abierto': "XULIA 2 aberto com a IA em modo de sugestão: ela mostra o que faria e só faz se você disser «sim».\nQuando ele avisar "
                    "«IA pronta», fale do seu jeito, por exemplo: «deixa essa janela bem grande».\n"
                    "Para sair, diga «sair de xulia». Esta janela se fecha sozinha.",
         'no_abre': "O XULIA 2 com a IA não abriu: {error}\nAbra de novo o XULIA que você usa.",
@@ -79,7 +79,7 @@ TEXTOS = {
         'pt': "Portugués", 'es': "Español", 'errores': "La prueba no terminó: {error}",
         'cierra': "Todo listo. Cierra el XULIA que está abierto ({nombres}) y yo abro solo este, con la IA.\n"
                   "Dos XULIA oyendo a la vez lo harían todo dos veces. Para dejarlo, cierra esta ventana.",
-        'abierto': "XULIA 2 abierto con la IA en modo de sugerencia: muestra lo que haría, sin hacerlo.\nCuando avise "
+        'abierto': "XULIA 2 abierto con la IA en modo de sugerencia: muestra lo que haría y solo lo hace si dices «sí».\nCuando avise "
                    "«IA lista», habla a tu manera, por ejemplo: «pon esta ventana bien grande».\n"
                    "Para salir, di «salir de xulia». Esta ventana se cierra sola.",
         'no_abre': "El XULIA 2 con la IA no se abrió: {error}\nAbre otra vez el XULIA que usas.",
