@@ -76,6 +76,24 @@ def words_of(result):
     return [word for word in words if word.text]
 
 
+def pieces(words, wanted, seconds, around=3):
+    """[(de, hasta)], en segundos, de lo grabado: donde están esas palabras, con tres a cada lado. Preguntar por ahí tarda mucho
+    menos que por la frase entera. Vacío si no compensa o no se encuentran."""
+    wanted, found = {_bare(word) for word in wanted}, []
+    places = [place for place, word in enumerate(words) if _bare(word.text) in wanted]
+    if not wanted <= {_bare(words[place].text) for place in places}:
+        return []
+    for place in places:
+        first, last = max(0, place - around), min(len(words), place + around + 1)
+        if found and first <= found[-1][1]:
+            found[-1][1] = last
+        else:
+            found.append([first, last])
+    found = [(max(0.0, words[first].start - 0.2) if first else 0.0, words[last].start if last < len(words) else seconds) for first, last in found]
+    # se pregunta por todos a la vez: lo que se tarda es lo que tarde el más largo
+    return found if found and len(found) <= 3 and max(end - start for start, end in found) < 0.7 * seconds else []
+
+
 class TextModel:
     """El que lee las palabras."""
 
