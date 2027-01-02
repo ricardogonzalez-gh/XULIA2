@@ -166,6 +166,10 @@ class PhraseListener:
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='reconoce')
         self._hearing = self._last = None
         self._detector = None
+        # para MicrophoneWatch
+        self.beats = 0          # sube con cada trozo leído, y también en pausa: si se para, la lectura se quedó colgada
+        self.heard = 0          # trozos con algún sonido
+        self.mute = 0.0         # s seguidos en los que el micrófono solo entregó ceros
 
     def now(self):
         """(None | 'hearing' | 'thinking', nivel de la voz de 0 a 1), para que el panel muestre que la voz llegó."""
@@ -184,15 +188,21 @@ class PhraseListener:
         before = max(1, int(math.ceil(self.BEFORE / seconds)))
         frames, speaking = collections.deque(maxlen=before), False
         voice = silence = 0
-        asked = None
+        asked, self.mute = None, 0.0
         while keep_going():
+            self.beats += 1
             if paused():
+                self.mute = 0.0
                 frames, speaking, asked, self._hearing = collections.deque(maxlen=before), False, None, None
                 time.sleep(0.2)
                 continue
             chunk = source.stream.read(source.CHUNK)
             if not chunk:
                 return
+            if audioop.max(chunk, source.SAMPLE_WIDTH) <= 1:    # ni en un cuarto callado hay ceros seguidos
+                self.mute += seconds
+            else:
+                self.mute, self.heard = 0.0, self.heard + 1
             voiced = detector.voiced(chunk, speaking)
             frames.append(chunk)
             if not speaking:
@@ -234,6 +244,47 @@ class PhraseListener:
                 quiet >= self.END_IF_COMPLETE or not self._may_go_on(future.result()))
         except Exception:
             return False    # el error lo verá quien recoja la frase
+
+
+class MicrophoneWatch:
+    """¿Dejó de oír un micrófono que sigue abierto? Pasa si está silenciado, al volver de una suspensión o al cambiar de
+    auriculares: no da ningún error, y la persona habla sin saber que nadie la oye.
+
+    Se le pregunta una vez por segundo, y cuenta preguntas en vez de mirar la hora: tras una suspensión el reloj da un
+    salto, y el micrófono necesita un rato para volver."""
+
+    STUCK = 15          # preguntas sin que se haya leído nada
+    MUTE = 30           # s de ceros
+    PATIENCE = 300      # s de ceros, en un micrófono que ya volvió solo: los hay que callan del todo entre frases
+    TELL = 10           # preguntas tras volver a abrirlo sin oír nada: hay que avisar
+    AGAIN = 60          # preguntas entre un intento y el siguiente
+
+    def __init__(self):
+        self.lost = False       # ya se avisó
+        self.stuck = False      # ni siquiera se lee: con ceros puede ser solo un micrófono que calla del todo
+        self._beats = self._heard = self._tried = None      # _tried: preguntas desde que se volvió a abrir
+        self._still, self._limit = 0, self.MUTE
+
+    def look(self, beats, heard, mute):
+        """None, o lo que hay que hacer: 'reopen', 'lost' (avisar) o 'back' (volvió a oír)."""
+        moved, sound = beats != self._beats, heard != self._heard
+        self._beats, self._heard = beats, heard
+        self._still = 0 if moved else self._still + 1
+        if sound:
+            if self._tried is not None and self._tried > self.TELL:
+                self._limit = self.PATIENCE
+            back, self.lost, self._tried = self.lost, False, None
+            return 'back' if back else None
+        if self._tried is None:
+            if self._still < self.STUCK and mute < self._limit:
+                return None
+            self._still = self._tried = 0
+            return 'reopen'
+        self._tried += 1
+        if self._tried == self.TELL:
+            self.lost, self.stuck = True, self._still >= self.TELL
+            return 'lost'
+        return 'reopen' if self._tried % self.AGAIN == 0 else None
 
 
 class GoogleSpeech:
