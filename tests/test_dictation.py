@@ -36,6 +36,8 @@ class Compose(unittest.TestCase):
             ("Hola", "puntos suspensivos", "..."), ("Dijo", "comillas", ' "'), ("Vivo en", "mayúscula madrid", " Madrid"),
             ("", "abrir interrogación qué tal cerrar interrogación", "¿Qué tal?")))
 
+        self.check(ES, (("Hola", "hasta luego punto nuevo párrafo", [" hasta luego.", INTRO, INTRO]), ("Hola", "hasta luego punto", " hasta luego.")))
+
     def test_the_same_words_inside_a_sentence_are_words(self):
         for rules, phrases in (
                 (PT, ("esse é o ponto", "do ponto de vista dele", "vou confirmar a consulta", "comprei uma nova linha de ônibus", "cheguei em ponto",
@@ -54,7 +56,10 @@ class Compose(unittest.TestCase):
     def test_a_new_line_in_the_middle_of_the_phrase(self):
         self.check(PT, (("", "bom dia nova linha tudo bem", ["Bom dia", INTRO, INTRO, "Tudo bem"]),
                         ("Oi", "até logo novo parágrafo", [" até logo.", INTRO, INTRO]),
-                        ("Oi", "até logo ponto final novo parágrafo obrigado", [" até logo.", INTRO, INTRO, "Obrigado"])))
+                        ("Oi", "até logo ponto final novo parágrafo obrigado", [" até logo.", INTRO, INTRO, "Obrigado"]),
+                        ("Oi", "até logo ponto novo parágrafo", [" até logo.", INTRO, INTRO]), ("Oi", "até logo ponto nova linha", [" até logo.", INTRO, INTRO]),
+                        ("Oi", "até logo ponto parágrafo", [" até logo.", INTRO, INTRO]), ("Falta", "um ponto novo parágrafo", [" um ponto.", INTRO, INTRO]),
+                        ("Oi", "esse é o ponto novo parágrafo do texto", [" esse é o ponto novo parágrafo do texto"])))
         self.check(ES, (("", "buenos días nueva línea qué tal", ["Buenos días", INTRO, INTRO, "Qué tal"]),
                         ("Hola", "hasta luego punto y aparte gracias", [" hasta luego.", INTRO, INTRO, "Gracias"])))
 
